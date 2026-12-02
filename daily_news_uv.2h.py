@@ -10,7 +10,7 @@
 # ///
 
 # <swiftbar.title>Combined Tech News</swiftbar.title>
-# <swiftbar.version>v2.7</swiftbar.version>
+# <swiftbar.version>v2.8</swiftbar.version>
 # <swiftbar.author>Derrick Hodges</swiftbar.author>
 # <swiftbar.author.github>hodgesd</swiftbar.author.github>
 # <swiftbar.desc>Combines STLToday, STL PR, BND, Techmeme, Lobste.rs, Hacker News, Simon Willison, and the Local & Agentic AI, Homelab/NixOS, NBA, EV/Solar and Fitness 50+ topics in one dropdown</swiftbar.desc>
@@ -1525,7 +1525,6 @@ TOPICS = (
             ("https://ghuntley.com/rss/", "Huntley"),
             ("https://ollama.com/blog/rss.xml", "Ollama"),
             ("https://www.latent.space/feed", "Latent Space"),
-            ("https://ampcode.com/news.rss", "Amp"),
             ("https://lucumr.pocoo.org/feed.atom", "Ronacher"),
             ("https://huggingface.co/blog/feed.xml", "HF"),
         ),
