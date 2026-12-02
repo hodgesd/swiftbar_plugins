@@ -10,10 +10,10 @@
 # ///
 
 # <swiftbar.title>Combined Tech News</swiftbar.title>
-# <swiftbar.version>v2.7</swiftbar.version>
+# <swiftbar.version>v2.9</swiftbar.version>
 # <swiftbar.author>Derrick Hodges</swiftbar.author>
 # <swiftbar.author.github>hodgesd</swiftbar.author.github>
-# <swiftbar.desc>Combines STLToday, STL PR, BND, Techmeme, Lobste.rs, Hacker News, Simon Willison, and the Local & Agentic AI, Homelab/NixOS, NBA, EV/Solar and Fitness 50+ topics in one dropdown</swiftbar.desc>
+# <swiftbar.desc>Combines STLToday, STL PR, BND, Techmeme, Lobste.rs, Hacker News, and the Local & Agentic AI, Homelab/NixOS, NBA, EV/Solar and Fitness 50+ topics in one dropdown</swiftbar.desc>
 # <swiftbar.dependencies>uv, beautifulsoup4, aiohttp, requests</swiftbar.dependencies>
 
 import asyncio
@@ -842,7 +842,6 @@ HNCOMPANION_API = "https://app.hncompanion.com/api/posts/"
 STLTODAY_URL = "https://www.stltoday.com"
 BND_URL = "https://www.bnd.com"
 STLPR_URL = "https://www.stlpr.org"
-SIMONWILLISON_FEED = "https://simonwillison.net/atom/everything/"
 ALGOLIA_SEARCH_URL = "https://hn.algolia.com/api/v1/search_by_date"
 REQUEST_TIMEOUT = 10
 MAX_HEADLINES = 15
@@ -1457,35 +1456,6 @@ async def fetch_stlpr(buffer=None):
         buffer.write(f"--⚠️ Error fetching STL PR: {e} | color=red\n")
 
 
-async def fetch_simonwillison(buffer=None):
-    if buffer is None:
-        buffer = StringIO()
-
-    buffer.write(f"Simon Willison | href=https://simonwillison.net/ color=#F5A623\n")
-
-    def sync_fetch():
-        feed = feedparser.parse(SIMONWILLISON_FEED)
-        entries = []
-        for entry in feed.entries[:MAX_HEADLINES]:
-            title = entry.get("title", "Untitled")
-            link = entry.get("link", "").split("#")[0]
-            tags = [t.get("term", "") for t in entry.get("tags", [])]
-            summary_html = entry.get("summary", "")
-            summary_text = BeautifulSoup(summary_html, "html.parser").get_text(" ", strip=True)
-            entries.append((title, link, tags, summary_text))
-        return entries
-
-    try:
-        entries = await asyncio.to_thread(sync_fetch)
-        for title, link, tags, summary_text in entries:
-            display_tags = tags[:2]
-            full_tags = ", ".join(tags) if tags else ""
-            tooltip = f"Tags: {full_tags} -- {summary_text}" if full_tags else summary_text
-            buffer.write(format_headline(title, link, tags=display_tags, summary=tooltip))
-    except Exception as e:
-        buffer.write(f"--⚠️ Error fetching Simon Willison: {e} | color=red\n")
-
-
 @dataclass
 class Topic:
     """A themed section: a handful of feeds, optionally supplemented by fresh Hacker News hits.
@@ -1525,9 +1495,14 @@ TOPICS = (
             ("https://ghuntley.com/rss/", "Huntley"),
             ("https://ollama.com/blog/rss.xml", "Ollama"),
             ("https://www.latent.space/feed", "Latent Space"),
-            ("https://ampcode.com/news.rss", "Amp"),
             ("https://lucumr.pocoo.org/feed.atom", "Ronacher"),
             ("https://huggingface.co/blog/feed.xml", "HF"),
+            # The llms tag, not his full feed: the full feed is mostly Datasette posts
+            ("https://simonwillison.net/tags/llms.atom", "Willison"),
+            ("https://www.interconnects.ai/feed", "Interconnects"),
+            ("https://magazine.sebastianraschka.com/feed", "Raschka"),
+            ("https://karpathy.bearblog.dev/feed/", "Karpathy"),
+            ("https://mitchellh.com/feed.xml", "Hashimoto"),
         ),
         max_items=20,
         max_age_days=30,
@@ -1722,7 +1697,6 @@ async def main():
         fetch_and_buffer(fetch_techmeme),
         fetch_and_buffer(fetch_lobsters),
         fetch_and_buffer(fetch_hnt),
-        fetch_and_buffer(fetch_simonwillison),
         *(fetch_and_buffer(functools.partial(render_topic, topic)) for topic in TOPICS),
     )
 
