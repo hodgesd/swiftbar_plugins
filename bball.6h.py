@@ -9,7 +9,7 @@
 # ///
 
 # <swiftbar.title>Local Basketball</swiftbar.title>
-# <swiftbar.version>v4.4</swiftbar.version>
+# <swiftbar.version>v4.5</swiftbar.version>
 # <swiftbar.author>Derrick Hodges</swiftbar.author>
 # <swiftbar.author.github>hodgesd</swiftbar.author.github>
 # <swiftbar.desc>Home games, records and rankings for local high school, JUCO, D1, D2, D3 and NAIA basketball. Teams configurable via ~/.config/swiftbar-plugins/bball.json</swiftbar.desc>
@@ -135,6 +135,7 @@ NJCAA_RANKINGS_PAGE = "https://www.njcaa.org/sports/rankings?sport=mbkb"
 
 REGION24_NAMES = {"swic": "Southwestern Illinois College", "vincennes": "Vincennes University"}
 REGION24_D1_HEADING = "Division I"   # the standings table for SWIC's conference
+MAX_SEASON_GAMES = 40               # a JUCO season is ~35 games; more means a double-counted column
 # Sites publish venue-local times; everything is converted to this Mac's time zone.
 EASTERN = ZoneInfo("America/New_York")
 CENTRAL = ZoneInfo("America/Chicago")          # MaxPreps (IL/MO schools) and SWIC
@@ -809,18 +810,19 @@ async def fetch_njcaa_rankings(session: aiohttp.ClientSession) -> tuple[dict[str
 def parse_region24_standings(html: str) -> dict[str, str]:
     """{team name: season record} from the Region 24 standings table.
 
-    Rows are: <th>Team</th> then GP/Record/Win% twice ("Region", "Overall"). The first
-    Record's GP matched the team game logs last season (35 for SWIC) while the "Overall"
-    GP did not (61), so the first record is used.
+    Rows are: <th>Team</th> then GP/Record/Win% twice ("Region", "Overall"). "Region" is
+    conference games only (0-0 until region play starts in December), so the "Overall"
+    record is used. The 2025-26 page counted games twice in "Overall" (61 GP for SWIC,
+    whose game log had 35), so an Overall GP above MAX_SEASON_GAMES falls back to Region.
     """
     out: dict[str, str] = {}
     for tr in soup_of(html).select("table tr"):
         cells = [c.get_text(" ", strip=True) for c in tr.find_all(["th", "td"])]
-        if len(cells) < 3 or not cells[0]:
+        if len(cells) < 7 or not cells[0] or not re.fullmatch(r"\d+-\d+", cells[2]):
             continue
-        rec = next((c for c in cells[1:] if re.fullmatch(r"\d+-\d+", c)), None)
-        if rec:
-            out.setdefault(cells[0], rec)
+        overall_gp, overall = cells[4], cells[5]
+        ok = overall_gp.isdigit() and int(overall_gp) <= MAX_SEASON_GAMES and re.fullmatch(r"\d+-\d+", overall)
+        out.setdefault(cells[0], overall if ok else cells[2])
     return out
 
 
