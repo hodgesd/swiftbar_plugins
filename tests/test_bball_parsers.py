@@ -151,7 +151,13 @@ def test_njcaa_polls_latest_d1():
 def test_region24_standings():
     recs = bb.parse_region24_standings(read("region24_standings.html"))
     assert recs["Southwestern Illinois College"] == "27-8"
-    assert recs["Vincennes University"] == "12-21"
+    assert recs["Vincennes University"] == "12-21"      # Overall GP (58) is double-counted
+
+
+def test_region24_standings_overall_before_region_play():
+    recs = bb.parse_region24_standings(read("region24_standings_early.html"))
+    assert recs["Southwestern Illinois College"] == "7-2"   # Region column still 0-0
+    assert recs["Vincennes University"] == "7-3"
 
 
 def test_region24_d1_teams_skip_division_ii():
