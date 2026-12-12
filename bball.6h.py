@@ -9,7 +9,7 @@
 # ///
 
 # <swiftbar.title>Local Basketball</swiftbar.title>
-# <swiftbar.version>v4.5</swiftbar.version>
+# <swiftbar.version>v4.6</swiftbar.version>
 # <swiftbar.author>Derrick Hodges</swiftbar.author>
 # <swiftbar.author.github>hodgesd</swiftbar.author.github>
 # <swiftbar.desc>Home games, records and rankings for local high school, JUCO, D1, D2, D3 and NAIA basketball. Teams configurable via ~/.config/swiftbar-plugins/bball.json</swiftbar.desc>
@@ -475,7 +475,8 @@ def _maxpreps_table_to_games(soup: BeautifulSoup, schedule_url: str) -> tuple[li
         m_time = re.search(r"\b(\d{1,2}:\d{2}\s*[ap]m)\b", joined, re.I)
         m_res = re.search(r"\b([WL])\s*(\d+)-(\d+)\b", joined)
         name_el = tr.find("span", class_="name")
-        opp_cell = next((c for c in cells if re.match(r"^(vs|@)\b", c)), "")
+        # The hat is "vs" or "@" followed by a space; "\b" after "@" never matches that.
+        opp_cell = next((c for c in cells if re.match(r"^(vs|@)(\s|$)", c)), "")
         opponent = (name_el.get_text(strip=True) if name_el else re.sub(r"^(vs|@)\s*", "", opp_cell)).rstrip("*").strip()
         ha = "Away" if opp_cell.startswith("@") else "Home"
         link = tr.find("a", href=re.compile(r"/game/"))
