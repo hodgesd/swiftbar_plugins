@@ -7,7 +7,7 @@
 # ///
 
 # <swiftbar.title>Market Indices Quick Glance</swiftbar.title>
-# <swiftbar.version>v3.3</swiftbar.version>
+# <swiftbar.version>v3.4</swiftbar.version>
 # <swiftbar.author>Derrick Hodges</swiftbar.author>
 # <swiftbar.author.github>hodgesd</swiftbar.author.github>
 # <swiftbar.desc>Major market indices via ETF proxies with EMA-based signals</swiftbar.desc>
@@ -55,8 +55,16 @@ SIGNAL_COLORS = {
     "DIP >5%": "orange",  # not green: a deep dip is a warning, not a go
     "DIP": "dodgerblue",
     "ACCUMULATE": "steelblue",
-    "WATCH": "orange",
+    "WATCH": "mediumpurple",  # not orange: that is DIP >5% and the stale-cache footer
     "NEUTRAL": "",
+}
+# The dropdown's Key submenu, in SIGNAL_PRIORITY order; evaluate_signal is the source of truth.
+SIGNAL_MEANINGS = {
+    "DIP >5%": "more than 5% below the 200-day EMA",
+    "DIP": "0–5% below the 200-day EMA",
+    "ACCUMULATE": "above the 200-day, below the 50-day EMA",
+    "WATCH": "above both EMAs, down over 1% today",
+    "NEUTRAL": "none of the above",
 }
 
 
@@ -229,6 +237,10 @@ def render(results: dict[str, MarketData], cached_at: datetime.datetime | None) 
 
     print("---")
     print(footer(results, cached_at))
+    print("Key: label · ticker · close · day · 200d EMA distance")
+    for label, meaning in SIGNAL_MEANINGS.items():
+        color = SIGNAL_COLORS.get(label, "")
+        print(f"--{label}: {meaning}" + (f" | color={color}" if color else ""))
     print("Refresh | refresh=true")
 
 
