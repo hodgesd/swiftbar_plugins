@@ -7,7 +7,7 @@
 # ///
 
 # <swiftbar.title>Market Indices Quick Glance</swiftbar.title>
-# <swiftbar.version>v3.2</swiftbar.version>
+# <swiftbar.version>v3.3</swiftbar.version>
 # <swiftbar.author>Derrick Hodges</swiftbar.author>
 # <swiftbar.author.github>hodgesd</swiftbar.author.github>
 # <swiftbar.desc>Major market indices via ETF proxies with EMA-based signals</swiftbar.desc>
@@ -45,15 +45,15 @@ HISTORY_PERIOD = "2y"
 CACHE_MAX_AGE_HOURS = 24
 
 SIGNAL_PRIORITY = {
-    "STRONG BUY": 0,
-    "BUY": 1,
+    "DIP >5%": 0,
+    "DIP": 1,
     "ACCUMULATE": 2,
     "WATCH": 3,
     "NEUTRAL": 4,
 }
 SIGNAL_COLORS = {
-    "STRONG BUY": "green",
-    "BUY": "dodgerblue",
+    "DIP >5%": "orange",  # not green: a deep dip is a warning, not a go
+    "DIP": "dodgerblue",
     "ACCUMULATE": "steelblue",
     "WATCH": "orange",
     "NEUTRAL": "",
@@ -91,13 +91,13 @@ def evaluate_signal(
     ema200: float | None,
     daily_pct: float,
 ) -> str:
-    """Tiered mean-reversion signals with distance thresholds."""
+    """Distance below the 200/50 EMA. Labels name the dip, not a buy call."""
     if ema200 is not None:
         dist200 = pct_distance(price, ema200)
         if dist200 < -5.0:
-            return "STRONG BUY"
+            return "DIP >5%"
         if dist200 < 0:
-            return "BUY"
+            return "DIP"
     if ema50 is not None and price < ema50:
         return "ACCUMULATE"
     if daily_pct < -1.0:
@@ -215,9 +215,11 @@ def render(results: dict[str, MarketData], cached_at: datetime.datetime | None) 
         sig_color = SIGNAL_COLORS.get(d.signal, "")
         color_attr = f" color={sig_color}" if sig_color else ""
         tooltip = build_tooltip(sym, d)
+        # The 200 EMA distance is the number the label is derived from, so show it.
+        dist = f"  · 200d {d.dist200:+.1f}%" if d.dist200 is not None else ""
 
         print(
-            f"{d.signal}  {sym}  ${d.price:.2f}  {change_str}"
+            f"{d.signal}  {sym}  ${d.price:.2f}  {change_str}{dist}"
             f' | href={YAHOO_URL}/{sym} tooltip="{tooltip}"{color_attr}'
         )
 
