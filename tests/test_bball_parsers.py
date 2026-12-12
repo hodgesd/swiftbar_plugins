@@ -80,6 +80,20 @@ def test_maxpreps_table_fallback_when_json_shape_changes():
     assert g.game_url.startswith("https://www.maxpreps.com/")
 
 
+def test_maxpreps_table_reads_away_hat():
+    # Live 2026-27 markup (no __NEXT_DATA__ contests): the hat is "@" then a space, which
+    # \b after "@" never matched, so every away game was read as Home.
+    url = "https://www.maxpreps.com/il/mascoutah/mascoutah-indians/basketball/schedule/"
+    html = """<table><tbody>
+<tr><td><a href="/il/basketball/game/mascoutah-vs-ofallon/12-11-2026/?c=1"><span>12/11</span><span>7:30pm</span></a></td>
+<td><a href="/il/ofallon/ofallon-panthers/basketball/"><span class="hat">@</span><span class="name">O'Fallon</span></a></td></tr>
+<tr><td><a href="/il/basketball/game/cahokia-vs-mascoutah/12-15-2026/?c=2"><span>12/15</span><span>7:30pm</span></a></td>
+<td><a href="/il/cahokia/cahokia-comanches/basketball/"><span class="hat">vs</span><span class="name">Cahokia</span></a></td></tr>
+</tbody></table>"""
+    s = bb.parse_maxpreps_schedule(html, url, CITIES)
+    assert [(g.opponent, g.home_away) for g in s.schedule] == [("O'Fallon", "Away"), ("Cahokia", "Home")]
+
+
 def test_maxpreps_rankings():
     rank, tooltip = bb.parse_maxpreps_rankings(read("maxpreps_rankings_25-26.html"), "IL")
     assert rank == 208
