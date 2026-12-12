@@ -118,7 +118,8 @@ Filenames use format: `name.{interval}.py` where interval is:
 - HTML pages are login-gated behind a Cloudflare challenge and the host 429s request bursts; keep it to the two feed requests per run. Fetch attempts (good or failed) are at least `MIN_FETCH_INTERVAL` (5 min) apart, so wake / Refresh reruns replay the cache. A failed fetch shows the last good pair from `~/.cache/swiftbar-plugins/cprt/`, marked stale
 - `./cprt.1h.py --check` prints per-feed counts and exits 1 on failure; tests in `tests/test_cprt.py`
 
-**market_indices_uv.30m.py**: Five ETF proxies (VOO, QQQ, IWM, VXUS, GLD) with 50/200 EMA mean-reversion signals (yfinance, PEP 723 script)
+**market_indices_uv.30m.py**: Five ETF proxies (VOO, QQQ, IWM, VXUS, GLD) with 50/200 EMA dip labels (yfinance, PEP 723 script)
+- Labels say how far price sits below its EMAs (`DIP >5%`, `DIP`, `ACCUMULATE`); they were `STRONG BUY` / `BUY` until v3.3, renamed because a dip below the 200 EMA is not a reliable buy signal. Each row also shows that 200 EMA distance (`· 200d -3.4%`), and `DIP >5%` is orange, not green
 - `HISTORY_PERIOD` is `2y` because the EMA is SMA-seeded over 200 closes: with `1y` (252 closes) the "200 EMA" still carried 59% of the seed and read GLD 3% high, flipping its signal
 - yfinance returns an empty table instead of raising when Yahoo is unreachable, so `main` merges fresh rows over cached ones and saves that merged result only when the fetch returned something, so a partial fetch can't drop symbols from the cache; any cached row turns the footer into an orange "cached …, fetch failed" line. The footer also shows the oldest close date when it isn't today (weekends, holidays)
 - The menu bar is the icon alone, no text: it points down and tints red when the S&P (VOO) is down on the day, green when up, orange when any row is cached
