@@ -7,7 +7,7 @@
 # ///
 
 # <swiftbar.title>Market Indices Quick Glance</swiftbar.title>
-# <swiftbar.version>v3.4</swiftbar.version>
+# <swiftbar.version>v3.5</swiftbar.version>
 # <swiftbar.author>Derrick Hodges</swiftbar.author>
 # <swiftbar.author.github>hodgesd</swiftbar.author.github>
 # <swiftbar.desc>Major market indices via ETF proxies with EMA-based signals</swiftbar.desc>
@@ -47,14 +47,14 @@ CACHE_MAX_AGE_HOURS = 24
 SIGNAL_PRIORITY = {
     "DIP >5%": 0,
     "DIP": 1,
-    "ACCUMULATE": 2,
+    "PULLBACK": 2,
     "WATCH": 3,
     "NEUTRAL": 4,
 }
 SIGNAL_COLORS = {
     "DIP >5%": "orange",  # not green: a deep dip is a warning, not a go
     "DIP": "dodgerblue",
-    "ACCUMULATE": "steelblue",
+    "PULLBACK": "steelblue",
     "WATCH": "mediumpurple",  # not orange: that is DIP >5% and the stale-cache footer
     "NEUTRAL": "",
 }
@@ -62,7 +62,7 @@ SIGNAL_COLORS = {
 SIGNAL_MEANINGS = {
     "DIP >5%": "more than 5% below the 200-day EMA",
     "DIP": "0–5% below the 200-day EMA",
-    "ACCUMULATE": "above the 200-day, below the 50-day EMA",
+    "PULLBACK": "above the 200-day, below the 50-day EMA",
     "WATCH": "above both EMAs, down over 1% today",
     "NEUTRAL": "none of the above",
 }
@@ -107,7 +107,7 @@ def evaluate_signal(
         if dist200 < 0:
             return "DIP"
     if ema50 is not None and price < ema50:
-        return "ACCUMULATE"
+        return "PULLBACK"
     if daily_pct < -1.0:
         return "WATCH"
     return "NEUTRAL"
