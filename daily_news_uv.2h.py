@@ -10,10 +10,10 @@
 # ///
 
 # <swiftbar.title>Combined Tech News</swiftbar.title>
-# <swiftbar.version>v3.2</swiftbar.version>
+# <swiftbar.version>v3.3</swiftbar.version>
 # <swiftbar.author>Derrick Hodges</swiftbar.author>
 # <swiftbar.author.github>hodgesd</swiftbar.author.github>
-# <swiftbar.desc>Combines STLToday, STL PR, BND, Techmeme, Lobste.rs, Hacker News, and the Local & Agentic AI, Homelab/NixOS, NBA, EV/Solar and Fitness 50+ topics in one dropdown</swiftbar.desc>
+# <swiftbar.desc>Combines STLToday, STL PR, BND, Techmeme, Lobste.rs, Hacker News, and the Local & Agentic AI, Homelab/NixOS, NBA, EV/Solar, Fitness 50+ and Business Aviation topics in one dropdown</swiftbar.desc>
 # <swiftbar.dependencies>uv, beautifulsoup4, aiohttp, requests</swiftbar.dependencies>
 
 import asyncio
@@ -287,7 +287,9 @@ BROWSER_UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.3
               "(KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36")
 
 # These answer scripted requests with consent walls, bot checks or 429s — skip the request
-SKIP_PREVIEW_HOSTS = ("youtube.com", "youtu.be", "reddit.com", "x.com", "twitter.com")
+# (Google News links end on a JavaScript redirect page whose description is Google's own)
+SKIP_PREVIEW_HOSTS = ("youtube.com", "youtu.be", "reddit.com", "x.com", "twitter.com",
+                      "news.google.com")
 
 # Site-wide descriptions that say nothing about the individual article
 BOILERPLATE_DESCRIPTIONS = (
@@ -884,6 +886,17 @@ STL_CATEGORY_ABBREVIATIONS = {
 BND_MAX_AGE_DAYS = 7
 BND_FEED = "https://www.bing.com/news/search?q=site%3Abnd.com%2Fnews%2Flocal&format=rss"
 BND_TITLE_SUFFIX = " - Belleville News-Democrat"
+
+# AIN and Business Jet Traveler have no working feed of their own; their topic rows read
+# Google News' index (titles carry an outlet suffix, links are opaque redirects).
+GOOGLE_NEWS_HOST = "news.google.com"
+
+
+def google_news_feed(query: str, days: int) -> str:
+    """A Google News search feed: the way in for sites whose own feed is blocked or broken."""
+    return (f"https://{GOOGLE_NEWS_HOST}/rss/search"
+            f"?q={query}+when:{days}d&hl=en-US&gl=US&ceid=US:en")
+
 
 # Apple News' "open web links" index, the lookup macOS News' "Open in News" share service
 # uses: SHA-256 of the article URL, truncated, picks one of a few thousand protobuf buckets
@@ -1690,7 +1703,53 @@ TOPICS = (
         ),
         max_age_days=45,
     ),
+    Topic(
+        name="Business Aviation",
+        home_url="https://www.universalweather.com/blog/",
+        symbol="airplane",
+        color="#1565C0,#1E88E5",
+        feeds=(
+            # Trip-planning and regulatory notes; posts a few times a month
+            ("https://www.universalweather.com/blog/feed/", "Universal"),
+            # The site's Blog category; its unfiltered /en/feed is mostly the same posts
+            ("https://www.fastprivatejet.com/en/feed?category=d9e4be138188a738eee03c047fdc9d2029d9d937", "FPJ"),
+            # International ops: airspace risk, permits, event parking
+            ("https://ops.group/blog/feed/", "OPSGROUP"),
+            # AIN's own feed (latest-news/feed) redirects to an HTML page, so Google News'
+            # index stands in. Only the business-aviation section: site-wide is ~6 a day of
+            # eVTOL, airline and defense news, plus author and category pages
+            (google_news_feed("site:ainonline.com/aviation-news/business-aviation", 14), "AIN"),
+            ("https://nbaa.org/feed/", "NBAA"),
+            # Business Jet Traveler has no working feed either
+            (google_news_feed("site:bjtonline.com", 45), "BJT"),
+        ),
+        max_items=18,
+        max_age_days=45,
+        per_feed_max=3,
+    ),
 )
+
+
+def entry_time(entry) -> int:
+    published = entry.get('published_parsed') or entry.get('updated_parsed')
+    return calendar.timegm(published) if published else 0
+
+
+def topic_entry_text(entry) -> tuple:
+    """(title, summary) for a topic row.
+
+    A Google News title ends with its outlet (" - Aviation International News", sometimes
+    with "| AIN" before it) and its summary is only the headline and outlet again, so the
+    suffix is cut and the summary dropped; the tooltip falls back to the headline.
+    """
+    title = entry.get('title', 'Untitled')
+    if GOOGLE_NEWS_HOST in entry.get('link', ''):
+        outlet = (entry.get('source') or {}).get('title', '')
+        if outlet:
+            title = re.sub(rf"\s*(\|[^|]*)?-\s*{re.escape(outlet)}\s*$", '', title)
+        return title.strip(), ''
+    summary_html = entry.get('summary', '')
+    return title, clean_summary(BeautifulSoup(summary_html, 'html.parser').get_text(' ', strip=True))
 
 
 def dedupe_topic_items(items, max_items):
@@ -1758,23 +1817,22 @@ async def render_topic(topic: Topic, buffer=None):
         if isinstance(feed, BaseException):
             continue  # A failing feed is skipped, not fatal
         kept = 0
-        for entry in getattr(feed, 'entries', []):
+        # Sorted because Google News search feeds come in relevance order
+        for entry in sorted(getattr(feed, 'entries', []), key=entry_time, reverse=True):
             if kept >= topic.per_feed_max:
                 break
-            title = entry.get('title', 'Untitled')
+            title, summary = topic_entry_text(entry)
             if topic.exclude and re.search(topic.exclude, title):
                 continue
-            published = entry.get('published_parsed') or entry.get('updated_parsed')
-            when = calendar.timegm(published) if published else 0
+            when = entry_time(entry)
             if when < cutoff:
-                continue
-            summary_html = entry.get('summary', '')
+                break  # newest first, so the rest are older still
             items.append(TopicItem(
                 when=when,
                 title=title,
                 link=entry.get('link', ''),
                 tag=tag,
-                summary=clean_summary(BeautifulSoup(summary_html, 'html.parser').get_text(' ', strip=True)),
+                summary=summary,
             ))
             kept += 1
 
