@@ -87,7 +87,7 @@ Filenames use format: `name.{interval}.py` where interval is:
 - Pure `parse_*` functions per source, tested in `tests/test_bball_parsers.py` against trimmed fixtures
 - `./bball.6h.py --check` prints rows seen / games parsed per source and exits 1 on any failure; run it before the season
 - `./bball.6h.py --today` prints today's NEXT UP games (rivals excluded) as plain sentences for the iPhone Shortcut "Local games" (Run Script over SSH → Show Result, which Siri reads aloud by voice and shows when tapped); on a day without a game it names the next one, and it says when a schedule came from the stale cache. Spoken text lives in `today_text` / `spoken_game`
-- `./bball.6h.py --week` prints the next 7 days of the same games, one dated line each under a "Today is …" line, as context for a Shortcut's Use Model action to answer a dictated question (`week_text`)
+- `./bball.6h.py --week` prints the next 7 days of the same games, one dated line each under a "Today is …" line, as context for a Shortcut's Use Model action to answer a dictated question (`week_text`); teams with nothing in those 7 days get their next game after them, so "when does SWIC play next?" has an answer
 - Teams in `~/.config/swiftbar-plugins/bball.json` (defaults in `DEFAULT_CONFIG`); last-good cache in `~/.cache/swiftbar-plugins/`
 - `BBALL_FAKE_TODAY=YYYY-MM-DD` renders the in-season / off-season layouts on any day
 

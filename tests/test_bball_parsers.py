@@ -417,3 +417,13 @@ def test_week_text_dates_each_game_and_stops_after_seven_days():
 
 def test_week_text_with_no_games():
     assert bb.week_text([_school("SWIC")]).endswith("in the next 7 days:\nNone.")
+
+
+def test_week_text_adds_the_next_game_for_teams_idle_this_week():
+    swic = _school("SWIC", _game(15, "Home", "Lincoln Land", "19:30"), _game(31, "Home", "Kaskaskia", "15:00"))
+    mck = _school("McKendree", _game(28, "Home", "Drury", "19:00"), _game(30, "Home", "Quincy", "19:00"))
+    assert bb.week_text([swic, mck]) == (
+        "Today is Thursday, January 15, 2026. Local basketball games in the next 7 days:\n"
+        "Thu Jan 15: SWIC hosts Lincoln Land at 7:30 PM.\n"
+        "Next home or nearby game for teams with none in the next 7 days (a team can also appear above as a visitor):\n"
+        "Wed Jan 28: McKendree hosts Drury at 7 PM.")
