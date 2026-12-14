@@ -9,7 +9,7 @@
 # ///
 
 # <swiftbar.title>Local Basketball</swiftbar.title>
-# <swiftbar.version>v4.7</swiftbar.version>
+# <swiftbar.version>v4.8</swiftbar.version>
 # <swiftbar.author>Derrick Hodges</swiftbar.author>
 # <swiftbar.author.github>hodgesd</swiftbar.author.github>
 # <swiftbar.desc>Home games, records and rankings for local high school, JUCO, D1, D2, D3 and NAIA basketball. Teams configurable via ~/.config/swiftbar-plugins/bball.json</swiftbar.desc>
@@ -1422,11 +1422,20 @@ def today_text(schools: list[School]) -> str:
 def week_text(schools: list[School], days: int = 7) -> str:
     """The next `days` days of NEXT UP games, one dated sentence per line (--week). It is
     context for a language model, not for reading aloud, so it opens with today's date:
-    the model needs it to resolve 'tonight' or 'Saturday'."""
+    the model needs it to resolve 'tonight' or 'Saturday'. Teams with nothing in that
+    window get their next game after it, so 'when does SWIC play next?' has an answer."""
     t = today()
     lines = [f"Today is {t:%A, %B %-d, %Y}. Local basketball games in the next {days} days:"]
-    games = [(s, g) for s, g in upcoming_listed(schools) if (g.date.date() - t).days < days]
+    upcoming = upcoming_listed(schools)
+    games = [(s, g) for s, g in upcoming if (g.date.date() - t).days < days]
     lines += [f"{g.date:%a %b %-d}: {spoken_game(s, g)}." for s, g in games] or ["None."]
+    later: dict[str, tuple[School, Game]] = {}
+    for s, g in upcoming:
+        if s.key not in later and all(s is not shown for shown, _ in games):
+            later[s.key] = (s, g)
+    if later:
+        lines.append(f"Next home or nearby game for teams with none in the next {days} days (a team can also appear above as a visitor):")
+        lines += [f"{g.date:%a %b %-d}: {spoken_game(s, g)}." for s, g in later.values()]
     stale = [s.name or s.key for s in schools if s.fetch_error]
     if stale:
         lines.append(f"Could not refresh, so these may be out of date or missing: {', '.join(stale)}.")
