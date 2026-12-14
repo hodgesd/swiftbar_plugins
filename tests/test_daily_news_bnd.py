@@ -53,11 +53,12 @@ def test_bucket_number_is_the_little_endian_hash_mod_count() -> None:
     assert dn.apple_news_hash(ARTICLE, 15, 13000)[1] == 1241
 
 
-def test_apple_news_rows_get_no_podcast_row(monkeypatch) -> None:
+def test_bnd_rows_get_a_podcast_row(monkeypatch) -> None:
     monkeypatch.setenv("PODCAST_INTAKE_TOKEN", "test-token")
     dn.podcast_token.cache_clear()
     try:
         for link in ("https://apple.news/AZIxiKl-QTO67_7O4s6CCuA", ARTICLE):
-            assert dn.format_headline("BND story", link).count("\n") == 1
+            _, alternate, end = dn.format_headline("BND story", link).split("\n")
+            assert f'param2="{link}"' in alternate and end == ""
     finally:
         dn.podcast_token.cache_clear()

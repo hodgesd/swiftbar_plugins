@@ -10,7 +10,7 @@
 # ///
 
 # <swiftbar.title>Combined Tech News</swiftbar.title>
-# <swiftbar.version>v3.1</swiftbar.version>
+# <swiftbar.version>v3.2</swiftbar.version>
 # <swiftbar.author>Derrick Hodges</swiftbar.author>
 # <swiftbar.author.github>hodgesd</swiftbar.author.github>
 # <swiftbar.desc>Combines STLToday, STL PR, BND, Techmeme, Lobste.rs, Hacker News, and the Local & Agentic AI, Homelab/NixOS, NBA, EV/Solar and Fitness 50+ topics in one dropdown</swiftbar.desc>
@@ -128,11 +128,13 @@ def podcast_token() -> Optional[str]:
         return None
 
 
-# Google News links end on a JavaScript redirect page the podcast worker can't follow; BND
-# rows open apple.news (no article text) or bnd.com (its CDN drops non-browser clients);
-# YouTube links are videos with no article text to read.
-NO_PODCAST_HOSTS = {"news.google.com", "apple.news", "www.bnd.com", "youtube.com",
-                    "www.youtube.com", "m.youtube.com", "youtu.be"}
+# Google News links end on a JavaScript redirect page the podcast worker can't follow;
+# YouTube links are videos with no article text to read. BND rows (apple.news, or bnd.com
+# when News lacks the story) do get the row: the worker follows apple.news to bnd.com, and
+# read 2 of 3 BND stories in full on 2026-12-14. A subscriber-only story fails with an ntfy
+# alert, since the worker won't read a teaser.
+NO_PODCAST_HOSTS = {"news.google.com", "youtube.com", "www.youtube.com", "m.youtube.com",
+                    "youtu.be"}
 
 
 def podcast_line(label: str, url: Optional[str]) -> str:
