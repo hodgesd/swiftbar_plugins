@@ -10,7 +10,7 @@
 # ///
 
 # <swiftbar.title>Combined Tech News</swiftbar.title>
-# <swiftbar.version>v2.9</swiftbar.version>
+# <swiftbar.version>v3.0</swiftbar.version>
 # <swiftbar.author>Derrick Hodges</swiftbar.author>
 # <swiftbar.author.github>hodgesd</swiftbar.author.github>
 # <swiftbar.desc>Combines STLToday, STL PR, BND, Techmeme, Lobste.rs, Hacker News, and the Local & Agentic AI, Homelab/NixOS, NBA, EV/Solar and Fitness 50+ topics in one dropdown</swiftbar.desc>
@@ -36,7 +36,7 @@ import shutil
 import subprocess
 import sys
 import time
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 # Cache directory for HN comment summaries. A story's file holds either a summary (from HN
 # Companion or the llm path) or a miss marker: the llm path failed for it recently.
@@ -128,10 +128,11 @@ def podcast_token() -> Optional[str]:
         return None
 
 
-# Google News links (the BND section) end on a JavaScript redirect page the podcast worker
-# can't follow; YouTube links are videos with no article text to read.
-NO_PODCAST_HOSTS = {"news.google.com", "youtube.com", "www.youtube.com", "m.youtube.com",
-                    "youtu.be"}
+# Google News links end on a JavaScript redirect page the podcast worker can't follow; BND
+# rows open apple.news (no article text) or bnd.com (its CDN drops non-browser clients);
+# YouTube links are videos with no article text to read.
+NO_PODCAST_HOSTS = {"news.google.com", "apple.news", "www.bnd.com", "youtube.com",
+                    "www.youtube.com", "m.youtube.com", "youtu.be"}
 
 
 def podcast_line(label: str, url: Optional[str]) -> str:
@@ -871,13 +872,23 @@ STL_CATEGORY_ABBREVIATIONS = {
 }
 
 # BND configuration. bnd.com's CDN drops every non-browser client (HTTP/2 reset, HTTP/1.1
-# hang, robots.txt included), so the section reads Google News' index of the site instead.
-# Rows open Google's redirect link, which lands on the bnd.com article in the browser.
-# The query stops at /news/local because the whole site is mostly wire copy.
+# hang, robots.txt included), so the section reads Bing News' index of the site instead:
+# each item's click-tracking link carries the bnd.com URL in its `url` param (Google News'
+# feed only has opaque redirect ids). The query stops at /news/local because the whole site
+# is mostly wire copy.
+# Rows open the Apple News copy of the article (an Apple News+ subscription covers the
+# paywall), found in Apple's public web-URL -> article index; a story News doesn't carry
+# opens on bnd.com.
 BND_MAX_AGE_DAYS = 7
-BND_FEED = ("https://news.google.com/rss/search"
-            f"?q=site:bnd.com/news/local+when:{BND_MAX_AGE_DAYS}d&hl=en-US&gl=US&ceid=US:en")
+BND_FEED = "https://www.bing.com/news/search?q=site%3Abnd.com%2Fnews%2Flocal&format=rss"
 BND_TITLE_SUFFIX = " - Belleville News-Democrat"
+
+# Apple News' "open web links" index, the lookup macOS News' "Open in News" share service
+# uses: SHA-256 of the article URL, truncated, picks one of a few thousand protobuf buckets
+# (~0.5 MB each) listing hash -> article id. A URL's article id never changes, so hits are
+# cached and only new stories (and ones News doesn't have yet) cost a bucket download.
+APPLE_NEWS_INDEX = "https://news-assets.apple.com/owl-bucket-groups/"
+APPLE_NEWS_IDS_FILE = os.path.expanduser("~/.cache/swiftbar-plugins/bnd_apple_news.json")
 
 @dataclass
 class Article:
@@ -980,11 +991,10 @@ def format_stl_headline(article: Article) -> str:
 
 
 def parse_bnd_entries(entries, cutoff: float) -> list:
-    """(title, link) pairs from the Google News feed, newest first.
+    """(title, bnd.com URL) pairs from the Bing News feed, newest first.
 
-    The index also returns the site's section pages: most carry a years-old date, and the
-    freshly dated ones are titled "Section | Belleville News-Democrat". A story headline
-    never carries the pipe.
+    Section pages, if the index returns any, are titled "Section | Belleville News-Democrat";
+    a story headline never carries the pipe.
     """
     stories = []
     for entry in entries:
@@ -993,9 +1003,98 @@ def parse_bnd_entries(entries, cutoff: float) -> list:
         when = calendar.timegm(published) if published else 0
         if not title or '|' in title or when < cutoff:
             continue
-        stories.append((when, title, entry.get('link', '')))
+        link = entry.get('link', '')
+        link = parse_qs(urlsplit(link).query).get('url', [link])[0]
+        stories.append((when, title, link))
     stories.sort(reverse=True)
     return [(title, link) for _, title, link in stories[:MAX_HEADLINES]]
+
+
+def protobuf_fields(data: bytes):
+    """(field number, value) pairs of one protobuf message: an int for varints, else bytes."""
+    def varint(i: int) -> tuple:
+        n = shift = 0
+        while True:
+            byte = data[i]
+            i += 1
+            n |= (byte & 0x7F) << shift
+            shift += 7
+            if byte < 0x80:
+                return n, i
+
+    i = 0
+    while i < len(data):
+        key, i = varint(i)
+        wire = key & 7
+        if wire == 0:
+            value, i = varint(i)
+        elif wire == 2:
+            size, i = varint(i)
+            value, i = data[i:i + size], i + size
+        elif wire in (1, 5):
+            size = 8 if wire == 1 else 4
+            value, i = data[i:i + size], i + size
+        else:
+            raise ValueError(f"unsupported protobuf wire type {wire}")
+        yield key >> 3, value
+
+
+def apple_news_hash(url: str, hash_length: int, bucket_count: int) -> tuple:
+    """(truncated hash, bucket) for an article URL. bnd.com article URLs are already in the
+    index's canonical form (lowercase scheme and host, no query or fragment)."""
+    digest = hashlib.sha256(url.encode()).digest()[:hash_length]
+    return digest, int.from_bytes(digest, "little") % bucket_count
+
+
+def find_apple_news_id(bucket: bytes, digest: bytes) -> Optional[str]:
+    """The article id filed under `digest` in one index bucket, or None."""
+    for field, entry in protobuf_fields(bucket):
+        if field != 2:
+            continue
+        entry = dict(protobuf_fields(entry))
+        if entry.get(1) == digest:
+            return dict(protobuf_fields(entry[2]))[1].decode()
+    return None
+
+
+def apple_news_links(urls: list) -> dict:
+    """{bnd.com URL: https://apple.news/<id>} for the stories Apple News carries.
+
+    Blocking (run it in a thread). Any failure leaves the remaining stories on bnd.com.
+    """
+    try:
+        with open(APPLE_NEWS_IDS_FILE) as f:
+            known = json.load(f)
+    except (OSError, ValueError):
+        known = {}
+    ids = {url: known[url] for url in urls if url in known}
+    missing = [url for url in urls if url not in ids]
+    # SECURITY: verified TLS (requests, not the ssl=False aiohttp sessions above), since the
+    # index decides where a click goes.
+    try:
+        if missing:
+            config = requests.get(APPLE_NEWS_INDEX + "currentBucketGroupConfig",
+                                  timeout=REQUEST_TIMEOUT)
+            config.raise_for_status()
+            config = dict(protobuf_fields(dict(protobuf_fields(config.content))[1]))
+            group, bucket_count, hash_length = config[1], config[2], config[3]
+            for url in missing:
+                digest, bucket = apple_news_hash(url, hash_length, bucket_count)
+                reply = requests.get(f"{APPLE_NEWS_INDEX}{group}/index/{bucket}",
+                                     timeout=REQUEST_TIMEOUT)
+                reply.raise_for_status()
+                if article_id := find_apple_news_id(reply.content, digest):
+                    ids[url] = article_id
+    except (requests.RequestException, ValueError, KeyError, IndexError):
+        pass
+    try:
+        # Rewritten with only the current stories' ids, so the file never grows.
+        os.makedirs(os.path.dirname(APPLE_NEWS_IDS_FILE), exist_ok=True)
+        with open(APPLE_NEWS_IDS_FILE, "w") as f:
+            json.dump(ids, f)
+    except OSError:
+        pass
+    return {url: f"https://apple.news/{article_id}" for url, article_id in ids.items()}
 
 
 def format_stlpr_headline(article: Article) -> str:
@@ -1352,8 +1451,9 @@ async def fetch_bnd(buffer=None):
         stories = parse_bnd_entries(feed.entries, time.time() - BND_MAX_AGE_DAYS * 86400)
         if not stories:
             buffer.write(f"--No stories in the last {BND_MAX_AGE_DAYS} days | color=gray\n")
+        apple_news = await asyncio.to_thread(apple_news_links, [link for _, link in stories])
         for title, link in stories:
-            buffer.write(format_headline(title, link))
+            buffer.write(format_headline(title, apple_news.get(link, link)))
     except Exception as e:
         buffer.write(f"--⚠️ Error fetching BND: {e} | color=red\n")
 
