@@ -10,7 +10,7 @@
 # ///
 
 # <swiftbar.title>Combined Tech News</swiftbar.title>
-# <swiftbar.version>v3.0</swiftbar.version>
+# <swiftbar.version>v3.1</swiftbar.version>
 # <swiftbar.author>Derrick Hodges</swiftbar.author>
 # <swiftbar.author.github>hodgesd</swiftbar.author.github>
 # <swiftbar.desc>Combines STLToday, STL PR, BND, Techmeme, Lobste.rs, Hacker News, and the Local & Agentic AI, Homelab/NixOS, NBA, EV/Solar and Fitness 50+ topics in one dropdown</swiftbar.desc>
@@ -953,6 +953,17 @@ async def fetch_and_buffer(scraper):
     return buffer.getvalue()
 
 
+def section_header(name: str, href: str, symbol: str, color: str) -> str:
+    """A section's top-level row: its SF Symbol carries the section colour, the label doesn't.
+
+    SwiftBar keeps a coloured label coloured on the blue selection highlight, where every
+    section's text measured 1.1-2.1:1 and the blues vanished; a plain label turns white like
+    any menu item. `color` is SwiftBar's "light,dark" pair, each at least 3.5:1 against its
+    menu (#FAFAFA by day, #161616 at night), the contrast an icon needs.
+    """
+    return f"{name} | href={href} sfimage={symbol} sfcolor={color}\n"
+
+
 def format_headline(title, url, tags=None, summary=None, podcast_url=None):
     """Format headlines with full title and summary tooltip, plus the ⌥ podcast row.
     `podcast_url` is the article when `url` is a discussion page."""
@@ -1226,7 +1237,7 @@ async def fetch_techmeme(buffer=None):
         return
 
     stories = result.select('.clus')
-    buffer.write(f"Techmeme | href={TECHMEME_URL} color=#00C853\n")
+    buffer.write(section_header("Techmeme", TECHMEME_URL, "laptopcomputer", "#009A40,#00C853"))
     for story in stories[:MAX_HEADLINES]:
         try:
             story_link = story.select_one('.ourh')['href']
@@ -1259,7 +1270,7 @@ async def fetch_hnt(buffer=None):
         buffer = StringIO()
     # Use Algolia API for richer metadata in a single request
     algolia_url = "https://hn.algolia.com/api/v1/search?tags=front_page&hitsPerPage=15"
-    buffer.write(f"Hacker News | href={HN_URL} color=#FF6600\n")
+    buffer.write(section_header("Hacker News", HN_URL, "y.square.fill", "#E25B00,#FF6600"))
 
     try:
         timeout = ClientTimeout(total=REQUEST_TIMEOUT)
@@ -1329,7 +1340,7 @@ async def fetch_lobsters(buffer=None):
         return
 
     stories = result.select("ol.stories > li")[:MAX_HEADLINES]
-    buffer.write(f"Lobste.rs | href={LOBSTERS_URL} color=#CC2200\n")
+    buffer.write(section_header("Lobste.rs", LOBSTERS_URL, "l.square.fill", "#CC2200,#D52300"))
 
     items = []
     for story in stories:
@@ -1364,7 +1375,7 @@ async def fetch_stltoday(buffer=None):
     if buffer is None:
         buffer = StringIO()
 
-    buffer.write(f"STLToday | href={STLTODAY_URL} color=#1E88E5\n")
+    buffer.write(section_header("STLToday", STLTODAY_URL, "newspaper", "#1E88E5,#1E88E5"))
 
     def sync_fetch_stl():
         try:
@@ -1442,7 +1453,7 @@ async def fetch_bnd(buffer=None):
     if buffer is None:
         buffer = StringIO()
 
-    buffer.write(f"BND | href={BND_URL} color=#1976D2\n")
+    buffer.write(section_header("BND", BND_URL, "building.columns", "#1976D2,#1976D2"))
 
     try:
         feed = await asyncio.to_thread(feedparser.parse, BND_FEED)
@@ -1462,7 +1473,7 @@ async def fetch_stlpr(buffer=None):
     if buffer is None:
         buffer = StringIO()
 
-    buffer.write(f"STL PR | href={STLPR_URL} color=#0D47A1\n")
+    buffer.write(section_header("STL PR", STLPR_URL, "radio", "#0D47A1,#1366E6"))
 
     def sync_fetch_stlpr():
         try:
@@ -1565,7 +1576,8 @@ class Topic:
     """
     name: str
     home_url: str
-    color: str
+    symbol: str          # SF Symbol for the header row
+    color: str           # its "light,dark" colour pair (see section_header)
     feeds: tuple
     hn_queries: tuple = ()
     max_items: int = MAX_TOPIC_HEADLINES
@@ -1588,7 +1600,8 @@ TOPICS = (
     Topic(
         name="Local & Agentic AI",
         home_url="https://www.latent.space",
-        color="#7C4DFF",
+        symbol="sparkles",
+        color="#7C4DFF,#7C4DFF",
         feeds=(
             ("https://www.seangoedecke.com/rss.xml", "Goedecke"),
             ("https://lmstudio.ai/rss.xml", "LM Studio"),
@@ -1613,7 +1626,8 @@ TOPICS = (
     Topic(
         name="Homelab/NixOS",
         home_url="https://www.jeffgeerling.com",
-        color="#607D8B",
+        symbol="server.rack",
+        color="#607D8B,#607D8B",
         feeds=(
             ("https://www.jeffgeerling.com/blog.xml", "Geerling"),
             ("https://technotim.live/feed.xml", "Techno Tim"),
@@ -1638,7 +1652,8 @@ TOPICS = (
     Topic(
         name="NBA",
         home_url="https://www.espn.com/nba/",
-        color="#C9082A",
+        symbol="sportscourt",
+        color="#C9082A,#DB092E",
         feeds=(
             ("https://www.espn.com/espn/rss/nba/news", "ESPN"),
             ("https://basketball.realgm.com/rss/wiretap/0/0.xml", "RealGM"),
@@ -1650,7 +1665,8 @@ TOPICS = (
     Topic(
         name="EV / Solar",
         home_url="https://electrek.co",
-        color="#2E7D32",
+        symbol="bolt.car",
+        color="#2E7D32,#2E7D32",
         feeds=(
             ("https://electrek.co/feed/", "Electrek"),
             ("https://www.pv-magazine.com/feed/", "PV"),
@@ -1661,7 +1677,8 @@ TOPICS = (
     Topic(
         name="Fitness 50+",
         home_url="https://peterattiamd.com",
-        color="#E91E63",
+        symbol="figure.run",
+        color="#E91E63,#E91E63",
         feeds=(
             ("https://peterattiamd.com/feed/", "Attia"),
             ("https://www.physiologicallyspeaking.com/feed", "Physiology"),
@@ -1726,7 +1743,7 @@ async def render_topic(topic: Topic, buffer=None):
     if buffer is None:
         buffer = StringIO()
 
-    buffer.write(f"{topic.name} | href={topic.home_url} color={topic.color}\n")
+    buffer.write(section_header(topic.name, topic.home_url, topic.symbol, topic.color))
     cutoff = time.time() - topic.max_age_days * 86400
 
     parsed = await asyncio.gather(
