@@ -86,6 +86,8 @@ Filenames use format: `name.{interval}.py` where interval is:
 - REGION 24 RIVALS: Vincennes plus any other Region 24 Division I team (SWIC's conference) in the NJCAA DI poll, watched for rank, record and recent results only. Their games never reach NEXT UP, the openers, the season state or the title count. Extra ranked teams come from the standings page's Division I table links (`?teamId=`), whose schedule pages parse with `parse_vincennes_schedule` in Central time; poll and standings names are matched by `poll_rank` (punctuation differs)
 - Pure `parse_*` functions per source, tested in `tests/test_bball_parsers.py` against trimmed fixtures
 - `./bball.6h.py --check` prints rows seen / games parsed per source and exits 1 on any failure; run it before the season
+- `./bball.6h.py --today` prints today's NEXT UP games (rivals excluded) as plain sentences for the iPhone Shortcut "Local games" (Run Script over SSH → Show Result, which Siri reads aloud by voice and shows when tapped); on a day without a game it names the next one, and it says when a schedule came from the stale cache. Spoken text lives in `today_text` / `spoken_game`
+- `./bball.6h.py --week` prints the next 7 days of the same games, one dated line each under a "Today is …" line, as context for a Shortcut's Use Model action to answer a dictated question (`week_text`)
 - Teams in `~/.config/swiftbar-plugins/bball.json` (defaults in `DEFAULT_CONFIG`); last-good cache in `~/.cache/swiftbar-plugins/`
 - `BBALL_FAKE_TODAY=YYYY-MM-DD` renders the in-season / off-season layouts on any day
 

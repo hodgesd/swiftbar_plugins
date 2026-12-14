@@ -9,7 +9,7 @@
 # ///
 
 # <swiftbar.title>Local Basketball</swiftbar.title>
-# <swiftbar.version>v4.6</swiftbar.version>
+# <swiftbar.version>v4.7</swiftbar.version>
 # <swiftbar.author>Derrick Hodges</swiftbar.author>
 # <swiftbar.author.github>hodgesd</swiftbar.author.github>
 # <swiftbar.desc>Home games, records and rankings for local high school, JUCO, D1, D2, D3 and NAIA basketball. Teams configurable via ~/.config/swiftbar-plugins/bball.json</swiftbar.desc>
@@ -45,6 +45,11 @@ CLI
   ./bball.6h.py            SwiftBar output
   ./bball.6h.py --check    one line per source with rows seen / games parsed; exit 1 on
                            any failure. Run this before the season starts.
+  ./bball.6h.py --today    today's local games as plain sentences for the iPhone Shortcut
+                           "Local games" (Run Script over SSH -> Show Result), which Siri
+                           reads aloud when asked by voice and shows when tapped
+  ./bball.6h.py --week     the next 7 days of local games, one dated line each, for a
+                           Shortcut's Use Model action to answer a spoken question from
 Env
   BBALL_FAKE_TODAY=YYYY-MM-DD   pretend it is another day (layout testing)
   BBALL_NO_CACHE=1              ignore the cache
@@ -1367,6 +1372,67 @@ def print_next_up(schools: list[School], count: int) -> None:
         print(calendar_line(g, s.name or "", 0, f"{format_relative_date(g.date)} {when.strip()}  {who}", f" font=Menlo{color}"))
 
 
+def spoken_time(t: datetime) -> str:
+    """'7 PM' / '7:30 PM': reads cleanly aloud, unlike the menu's 1900."""
+    return t.strftime("%-I %p") if t.minute == 0 else t.strftime("%-I:%M %p")
+
+
+def spoken_day(d: date) -> str:
+    delta = (d - today()).days
+    if delta == 1:
+        return "tomorrow"
+    if 2 <= delta <= 6:
+        return d.strftime("%A")
+    return d.strftime("%B %-d")
+
+
+def spoken_game(s: School, g: Game, with_day: bool = False) -> str:
+    """'SWIC hosts Lake Land at 7:30 PM' — one game as a sentence for --today."""
+    name = short_name(s)
+    if g.result and g.score:
+        return f"{name} {'beat' if g.result == 'W' else 'lost to'} {g.opponent}, {g.score}"
+    text = f"{name} hosts {g.opponent}" if g.home_away == "Home" else f"{name} plays {g.opponent}"
+    if g.home_away != "Home" and g.venue:
+        text += f" at {g.venue}"
+    if g.note:
+        text += f", {g.note.lower()}"
+    if with_day:
+        text += f" {spoken_day(g.date.date())}"
+    return text + (f" at {spoken_time(g.tipoff_time)}" if g.tipoff_time else ", time to be announced")
+
+
+def today_text(schools: list[School]) -> str:
+    """Today's local games (the NEXT UP set, so rivals stay out) as sentences Siri can read.
+    On a day without one it names the next game instead, so the answer is never just 'no'."""
+    upcoming = upcoming_listed(schools)
+    games = [(s, g) for s, g in upcoming if g.date.date() == today()]
+    if games:
+        parts = ["One local game today." if len(games) == 1 else f"{len(games)} local games today."]
+        parts += [f"{spoken_game(s, g)}." for s, g in games]
+    elif upcoming:
+        parts = ["No local games today.", f"Next up: {spoken_game(*upcoming[0], with_day=True)}."]
+    else:
+        parts = ["No local games today."]
+    stale = sum(1 for s in schools if s.fetch_error)
+    if stale:
+        parts.append(f"{stale} schedule{'s' if stale != 1 else ''} could not be refreshed and may be out of date.")
+    return " ".join(parts)
+
+
+def week_text(schools: list[School], days: int = 7) -> str:
+    """The next `days` days of NEXT UP games, one dated sentence per line (--week). It is
+    context for a language model, not for reading aloud, so it opens with today's date:
+    the model needs it to resolve 'tonight' or 'Saturday'."""
+    t = today()
+    lines = [f"Today is {t:%A, %B %-d, %Y}. Local basketball games in the next {days} days:"]
+    games = [(s, g) for s, g in upcoming_listed(schools) if (g.date.date() - t).days < days]
+    lines += [f"{g.date:%a %b %-d}: {spoken_game(s, g)}." for s, g in games] or ["None."]
+    stale = [s.name or s.key for s in schools if s.fetch_error]
+    if stale:
+        lines.append(f"Could not refresh, so these may be out of date or missing: {', '.join(stale)}.")
+    return "\n".join(lines)
+
+
 def print_openers(schools: list[School], first_game: Optional[date]) -> None:
     """Off-season header: countdown and each team's first home game, grouped by date."""
     print("---")
@@ -1497,16 +1563,26 @@ async def gather_all(cfg: dict) -> tuple[dict[str, list[School]], list[str]]:
     return sections, notes
 
 
-async def run_menu() -> None:
-    cfg = load_config()
+async def gather_cached(cfg: dict) -> tuple[dict[str, list[School]], list[str]]:
+    """gather_all, then save the healthy schools and swap in the last good copy of failed ones."""
     cached = load_cache()
     sections, notes = await gather_all(cfg)
-    all_schools = [s for group in sections.values() for s in group]
-    save_cache(all_schools, cached)
+    save_cache([s for group in sections.values() for s in group], cached)
     for name, group in sections.items():
         sections[name] = [apply_cache(s, cached) for s in group]
+    return sections, notes
+
+
+def local_schools(sections: dict[str, list[School]]) -> list[School]:
+    """Every tracked team except the Region 24 rivals, which are watched, not visited."""
+    return [s for name, group in sections.items() if name != "rivals" for s in group]
+
+
+async def run_menu() -> None:
+    cfg = load_config()
+    sections, notes = await gather_cached(cfg)
     all_schools = [s for group in sections.values() for s in group]
-    local = [s for name, group in sections.items() if name != "rivals" for s in group]
+    local = local_schools(sections)
 
     state, first_game = season_state(local)
 
@@ -1524,6 +1600,16 @@ async def run_menu() -> None:
     problems = [f"⚠️ {s.name or s.key}: {s.fetch_error}" for s in all_schools if s.fetch_error]
     has_upcoming = any(g.date.date() >= today() for s in local for g in listed_games(s))
     print_footer(problems + notes, calendar_hint=has_upcoming)
+
+
+async def run_today() -> None:
+    sections, _ = await gather_cached(load_config())
+    print(today_text(local_schools(sections)))
+
+
+async def run_week() -> None:
+    sections, _ = await gather_cached(load_config())
+    print(week_text(local_schools(sections)))
 
 
 async def run_check() -> int:
@@ -1550,4 +1636,10 @@ async def run_check() -> int:
 if __name__ == "__main__":
     if "--check" in sys.argv:
         sys.exit(asyncio.run(run_check()))
+    if "--today" in sys.argv:
+        asyncio.run(run_today())
+        sys.exit()
+    if "--week" in sys.argv:
+        asyncio.run(run_week())
+        sys.exit()
     asyncio.run(run_menu())

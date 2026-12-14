@@ -367,3 +367,53 @@ def test_cache_roundtrip():
     replaced = bb.apply_cache(failed, {"k": back})
     assert replaced.schedule == [g] and replaced.stale_since == datetime(2026, 1, 15, 8, 0)
     assert replaced.fetch_error == "Timeout"
+
+
+# --- --today (spoken summary) ------------------------------------------------------------
+
+def _school(short: str, *games: "bb.Game", **kw) -> "bb.School":
+    return bb.School(key=short.lower(), url="", short=short, schedule=list(games), **kw)
+
+
+def _game(day: int, home_away: str, opponent: str, hhmm: str | None = None, **kw) -> "bb.Game":
+    d = datetime(2026, 1, day)
+    t = datetime.strptime(f"2026-01-{day:02d} {hhmm}", "%Y-%m-%d %H:%M") if hhmm else None
+    return bb.Game(date=d, home_away=home_away, opponent=opponent, tipoff_time=t, **kw)
+
+
+def test_today_text_lists_todays_games_in_tip_order():
+    swic = _school("SWIC", _game(15, "Home", "Lincoln Land", "19:30"))
+    mck = _school("McKendree", _game(15, "Home", "Quincy", "17:00"), _game(17, "Home", "Drury", "15:00"))
+    text = bb.today_text([swic, mck])
+    assert text == ("2 local games today. McKendree hosts Quincy at 5 PM. "
+                    "SWIC hosts Lincoln Land at 7:30 PM.")
+
+
+def test_today_text_skips_away_games_and_names_the_next_one():
+    swic = _school("SWIC", _game(15, "Away", "Lake Land", "19:00"), _game(17, "Home", "Lake Land"))
+    assert bb.today_text([swic]) == ("No local games today. "
+                                     "Next up: SWIC hosts Lake Land Saturday, time to be announced.")
+
+
+def test_today_text_reports_a_finished_game_and_stale_sources():
+    east = _school("Belleville East", _game(15, "Home", "O'Fallon", "16:00", result="W", score="61-55"),
+                   fetch_error="timeout")
+    assert bb.today_text([east]) == ("One local game today. Belleville East beat O'Fallon, 61-55. "
+                                     "1 schedule could not be refreshed and may be out of date.")
+
+
+def test_today_text_off_season():
+    assert bb.today_text([_school("SWIC")]) == "No local games today."
+
+
+def test_week_text_dates_each_game_and_stops_after_seven_days():
+    swic = _school("SWIC", _game(15, "Home", "Lincoln Land", "19:30"), _game(17, "Home", "Lake Land", "15:00"),
+                   _game(22, "Home", "Kaskaskia", "19:00"))
+    assert bb.week_text([swic]) == (
+        "Today is Thursday, January 15, 2026. Local basketball games in the next 7 days:\n"
+        "Thu Jan 15: SWIC hosts Lincoln Land at 7:30 PM.\n"
+        "Sat Jan 17: SWIC hosts Lake Land at 3 PM.")
+
+
+def test_week_text_with_no_games():
+    assert bb.week_text([_school("SWIC")]).endswith("in the next 7 days:\nNone.")
