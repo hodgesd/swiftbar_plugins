@@ -10,10 +10,10 @@
 # ///
 
 # <swiftbar.title>Combined Tech News</swiftbar.title>
-# <swiftbar.version>v3.3</swiftbar.version>
+# <swiftbar.version>v3.4</swiftbar.version>
 # <swiftbar.author>Derrick Hodges</swiftbar.author>
 # <swiftbar.author.github>hodgesd</swiftbar.author.github>
-# <swiftbar.desc>Combines STLToday, STL PR, BND, Techmeme, Lobste.rs, Hacker News, and the Local & Agentic AI, Homelab/NixOS, NBA, EV/Solar, Fitness 50+ and Business Aviation topics in one dropdown</swiftbar.desc>
+# <swiftbar.desc>Combines STLToday, STL PR, BND, Techmeme, Lobste.rs, Hacker News, and the Illinois, Local & Agentic AI, Homelab/NixOS, NBA, EV/Solar, Fitness 50+ and Business Aviation topics in one dropdown</swiftbar.desc>
 # <swiftbar.dependencies>uv, beautifulsoup4, aiohttp, requests</swiftbar.dependencies>
 
 import asyncio
@@ -1611,7 +1611,35 @@ class TopicItem:
     preview_url: str = ''  # article behind an HN discussion link, for the tooltip
 
 
+# Illinois Answers publishes most investigations a second time in Spanish, and nothing in
+# the feed marks every one (the "Spanish" category and an "-es/" URL are each missing on
+# some). Two or more lowercase Spanish function words in a title is the tell. Lowercase
+# only, because the English headlines are title case: "El Paso" and "UN" never match.
+SPANISH_TITLE = (r"\b(?:el|la|las|los|del|una|un|de|en|con|por|para|que)\b"
+                 r".*\b(?:el|la|las|los|del|una|un|de|en|con|por|para|que)\b")
+
+
 TOPICS = (
+    Topic(
+        name="Illinois",
+        home_url="https://capitolnewsillinois.com",
+        symbol="building.columns.fill",
+        color="#00838F,#00ACC1",
+        feeds=(
+            # Nonprofit statehouse wire: ~2-3 stories a day in the spring session, ~1.7 off
+            # it. A quarter are partner reprints (SI Source, Daily Egyptian), which bring
+            # most of its southern Illinois coverage
+            ("https://capitolnewsillinois.com/feed/", "CNI"),
+            # STL PR's Metro East tag: Ameren, St. Clair and Madison counties, a few a week
+            ("https://www.stlpr.org/tags/metro-east.rss", "STL PR"),
+            # Investigations, a couple a week (the former Better Government Association)
+            ("https://www.illinoisanswers.org/feed/", "Answers"),
+        ),
+        max_items=10,
+        max_age_days=10,
+        per_feed_max=4,
+        exclude=SPANISH_TITLE,
+    ),
     Topic(
         name="Local & Agentic AI",
         home_url="https://www.latent.space",

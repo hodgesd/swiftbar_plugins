@@ -60,3 +60,30 @@ def test_entry_time_sorts_relevance_ordered_feeds_newest_first():
 def test_google_news_links_skip_previews():
     assert not dn.previewable(GOOGLE_LINK)
 
+
+
+SPANISH_TITLES = [
+    "El sitio web de un candidato a la alcaldía expuso el historial de participación electoral",
+    "Fugas. Incendios. Muertes: un extenso archivo revela el caos en las cárceles de condado de Illinois",
+    "La cárcel del condado de Winnebago registra más incidentes con proyectiles irritantes",
+    "Las normas estatales no siempre logran prevenir los suicidios en las cárceles",
+    "Una agencia estatal no contabilizó decenas de muertes en las cárceles de Illinois",
+    "Falta de higiene, supervisión y personal: la mayoría de las cárceles de Illinois",
+]
+
+ENGLISH_TITLES = [
+    "A Cybersecurity Incident Took Down the Comptroller’s Payment System",
+    "Why Doesn’t Chicago Raise Garbage Fees to Balance Its Budget? User Data Offers a Clue",
+    "Illinois pension funding tops 50% for first time since 2008 financial crisis",
+    "Former Saline County deputy charged with alleged Flock misuse appears before judge",
+    "Owner of struggling Granite City hospital files for bankruptcy",
+    "Pritzker meets El Paso officials as UN climate envoy visits Chicago",
+]
+
+
+def test_illinois_topic_drops_spanish_editions():
+    illinois = next(topic for topic in dn.TOPICS if topic.name == "Illinois")
+    for title in SPANISH_TITLES:
+        assert dn.re.search(illinois.exclude, title), title
+    for title in ENGLISH_TITLES:
+        assert not dn.re.search(illinois.exclude, title), title
