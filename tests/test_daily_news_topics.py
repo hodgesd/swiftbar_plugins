@@ -4,6 +4,7 @@ Run:  uv run --with pytest --with aiohttp --with beautifulsoup4 --with feedparse
         --with requests pytest tests/test_daily_news_topics.py
 """
 import importlib.util
+import re
 import time
 from pathlib import Path
 
@@ -87,3 +88,25 @@ def test_illinois_topic_drops_spanish_editions():
         assert dn.re.search(illinois.exclude, title), title
     for title in ENGLISH_TITLES:
         assert not dn.re.search(illinois.exclude, title), title
+
+
+# Real Google News titles from 2026-12-16, outlet suffix already cut
+LOCAL_HOOPS_KEPT = [
+    "Alton’s Ryan Howard commits to SIUE basketball",
+    "O’Fallon Shootout Lineup Announced",
+    "Southern Illinois high school student-athletes announce their college choices",
+]
+LOCAL_HOOPS_DROPPED = [
+    "Alton teen faces felony gun charges in Granite City shooting incident",  # not recruiting
+    "Woods Scores 21 as Granite City Defeats Mascoutah 59-39",                # a game recap
+    "Belleville senior Sydney Savoury, a top-10 girls basketball recruit, committed",  # Michigan
+    "Updated 2027 Michigan Rankings",                                         # not local
+]
+
+
+def test_local_hoops_keeps_local_recruiting_titles():
+    hoops = next(t for t in dn.TOPICS if t.name == "Local Hoops")
+    for title in LOCAL_HOOPS_KEPT:
+        assert re.search(hoops.include, title), title
+    for title in LOCAL_HOOPS_DROPPED:
+        assert not re.search(hoops.include, title), title
