@@ -10,10 +10,10 @@
 # ///
 
 # <swiftbar.title>Combined Tech News</swiftbar.title>
-# <swiftbar.version>v3.4</swiftbar.version>
+# <swiftbar.version>v3.5</swiftbar.version>
 # <swiftbar.author>Derrick Hodges</swiftbar.author>
 # <swiftbar.author.github>hodgesd</swiftbar.author.github>
-# <swiftbar.desc>Combines STLToday, STL PR, BND, Techmeme, Lobste.rs, Hacker News, and the Illinois, Local & Agentic AI, Homelab/NixOS, NBA, EV/Solar, Fitness 50+ and Business Aviation topics in one dropdown</swiftbar.desc>
+# <swiftbar.desc>Combines STLToday, STL PR, BND, Techmeme, Lobste.rs, Hacker News, and the Illinois, Local & Agentic AI, Homelab/NixOS, NBA, Local Hoops, EV/Solar, Fitness 50+ and Business Aviation topics in one dropdown</swiftbar.desc>
 # <swiftbar.dependencies>uv, beautifulsoup4, aiohttp, requests</swiftbar.dependencies>
 
 import asyncio
@@ -36,7 +36,7 @@ import shutil
 import subprocess
 import sys
 import time
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote_plus, urlsplit
 
 # Cache directory for HN comment summaries. A story's file holds either a summary (from HN
 # Companion or the llm path) or a miss marker: the llm path failed for it recently.
@@ -1599,6 +1599,7 @@ class Topic:
     max_age_days: int = 21
     per_feed_max: int = 3
     exclude: Optional[str] = None
+    include: Optional[str] = None  # when set, a title must match it to be kept
 
 
 @dataclass
@@ -1617,6 +1618,17 @@ class TopicItem:
 # only, because the English headlines are title case: "El Paso" and "UN" never match.
 SPANISH_TITLE = (r"\b(?:el|la|las|los|del|una|un|de|en|con|por|para|que)\b"
                  r".*\b(?:el|la|las|los|del|una|un|de|en|con|por|para|que)\b")
+
+
+# A Local Hoops title must name a local school or town AND a recruiting word. The searches
+# return any story mentioning a town, so either half alone lets in crime news (Granite City)
+# or other states' recruits (Belleville, Michigan, so "Belleville" alone is not local).
+_LOCAL = (r"Metro[- ]?East|Southern Illinois|East St\.? Louis|Belleville (?:East|West)|O.Fallon"
+          r"|Mascoutah|Edwardsville|Alton|Collinsville|Granite City|Triad|Althoff|Vashon"
+          r"|SWIC|Southwestern Illinois|Blue Storm")
+_RECRUIT = (r"commit|\bsign(?:s|ed|ing|ee)?\b|\boffers?\b|recruit|college choice"
+            r"|letter of intent|prospect|showcase|shootout|standout|rankings?\b")
+LOCAL_HOOPS = rf"(?i)^(?=.*(?:{_LOCAL}))(?=.*(?:{_RECRUIT}))"
 
 
 TOPICS = (
@@ -1704,6 +1716,32 @@ TOPICS = (
         max_age_days=7,
         per_feed_max=4,
         exclude=r"Get Your Latest NBA News",
+    ),
+    Topic(
+        name="Local Hoops",
+        home_url="https://prephoops.com/sitemap/illinois/articles",
+        symbol="graduationcap",
+        color="#EF6C00,#FB8C00",
+        # None of the local outlets has a working feed (bnd.com and SWIC's athletics site
+        # drop non-browser clients, Prep Hoops' /illinois/feed/ is a comments feed), so
+        # Google News searches stand in. They match loosely: on 2026-12-16 the high school
+        # one returned 68 stories, mostly Granite City crime and game recaps, and LOCAL_HOOPS
+        # kept 4. Expect a few rows a month, and the SWIC one is usually empty.
+        feeds=(
+            (google_news_feed(quote_plus(
+                'basketball (commits OR signs OR offer OR recruit) ("Metro East" OR'
+                ' "East St. Louis" OR Belleville OR "O\'Fallon" OR Mascoutah OR Edwardsville'
+                ' OR Alton OR Collinsville OR Althoff OR Vashon)'), 60), "HS"),
+            (google_news_feed(quote_plus(
+                '("Southwestern Illinois College" OR SWIC OR "Blue Storm") basketball'), 60), "SWIC"),
+            (google_news_feed(quote_plus(
+                'site:prephoops.com ("Metro East" OR "East St. Louis" OR Belleville OR'
+                ' "O\'Fallon" OR Mascoutah OR Edwardsville OR Alton)'), 60), "Prep Hoops"),
+        ),
+        max_age_days=60,
+        per_feed_max=5,
+        include=LOCAL_HOOPS,
+        exclude=r"(?i)^Photos:|football|baseball|softball|volleyball|soccer|wrestl",
     ),
     Topic(
         name="EV / Solar",
@@ -1851,6 +1889,8 @@ async def render_topic(topic: Topic, buffer=None):
                 break
             title, summary = topic_entry_text(entry)
             if topic.exclude and re.search(topic.exclude, title):
+                continue
+            if topic.include and not re.search(topic.include, title):
                 continue
             when = entry_time(entry)
             if when < cutoff:
