@@ -10,7 +10,7 @@
 # ///
 
 # <swiftbar.title>Combined Tech News</swiftbar.title>
-# <swiftbar.version>v3.6</swiftbar.version>
+# <swiftbar.version>v3.7</swiftbar.version>
 # <swiftbar.author>Derrick Hodges</swiftbar.author>
 # <swiftbar.author.github>hodgesd</swiftbar.author.github>
 # <swiftbar.desc>Combines STLToday, STL PR, BND, Techmeme, Lobste.rs, Hacker News, and the Illinois, Local & Agentic AI, Homelab/NixOS, NBA, Local Hoops, EV/Solar, Fitness 50+ and Business Aviation topics in one dropdown</swiftbar.desc>
@@ -22,6 +22,7 @@ import datetime
 import functools
 import re
 from dataclasses import dataclass
+from concurrent.futures import ThreadPoolExecutor
 from typing import Optional
 
 import aiohttp
@@ -287,9 +288,10 @@ BROWSER_UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.3
               "(KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36")
 
 # These answer scripted requests with consent walls, bot checks or 429s — skip the request
-# (Google News links end on a JavaScript redirect page whose description is Google's own)
+# (Google News links end on a JavaScript redirect page whose description is Google's own;
+# selfh.st's newsletter pages open with sponsor blocks, so its feed subtitle reads better)
 SKIP_PREVIEW_HOSTS = ("youtube.com", "youtu.be", "reddit.com", "x.com", "twitter.com",
-                      "news.google.com")
+                      "news.google.com", "selfh.st")
 
 # Site-wide descriptions that say nothing about the individual article
 BOILERPLATE_DESCRIPTIONS = (
@@ -345,6 +347,26 @@ def prune_cache(directory: str, max_age_days: int) -> None:
             continue
 
 
+# Page and feed clutter that reads as noise at the edges of a tooltip
+CLUTTER_RES = (
+    re.compile(r"\s*↩[\uFE0E\uFE0F]?"),                     # footnote back-links
+    re.compile(r"\s+Tags:\s*[\w.-]+(?:,\s*[\w.-]+)*$"),      # Willison-style tag trailers
+    re.compile(r"^Contact:.*?\d{4}\s*[–-]\s*"),             # NBAA's press-release header
+)
+
+
+def tidy_text(text: str) -> str:
+    """Collapse whitespace, rejoin punctuation that get_text(' ') spaced out ("v2.0 ."), and
+    drop the clutter above. NBAA's "… Continued" link text becomes a plain ellipsis."""
+    text = re.sub(r"\s+", " ", text or "").strip()
+    text = re.sub(r"\s+([,.;:!?)\]])(?=\s|$)", r"\1", text)
+    text = re.sub(r"([(\[])\s+", r"\1", text)
+    text = re.sub(r"\s*(?:…|\.\.\.)\s*Continued$", "…", text)
+    for pattern in CLUTTER_RES:
+        text = pattern.sub("", text)
+    return text.strip()
+
+
 def usable_description(text: str) -> bool:
     return len(text) >= PREVIEW_MIN_CHARS and not any(
         pattern.search(text) for pattern in BOILERPLATE_DESCRIPTIONS
@@ -358,15 +380,17 @@ def extract_meta_description(html: str) -> Optional[str]:
                   {"name": "twitter:description"},
                   {"name": "description"}):
         tag = soup.find("meta", attrs=attrs)
-        text = re.sub(r"\s+", " ", (tag.get("content") if tag else None) or "").strip()
+        text = tidy_text((tag.get("content") if tag else None) or "")
         if usable_description(text):
             return text
 
     # Plenty of personal blogs tag nothing at all — half of lobste.rs on a given day. Their
     # opening paragraph is a fair preview, and the boilerplate filter still applies to it.
+    # A paragraph ending in ":" is a lead-in ("Send me feedback, tips, bug reports, and
+    # anything else:"), page chrome rather than the article.
     for paragraph in soup.find_all("p", limit=8):
-        text = re.sub(r"\s+", " ", paragraph.get_text(" ", strip=True)).strip()
-        if usable_description(text):
+        text = tidy_text(paragraph.get_text(" ", strip=True))
+        if usable_description(text) and not text.endswith(":"):
             return text
     return None
 
@@ -383,7 +407,7 @@ FEED_FOOTER_RE = re.compile(r"\s*The post\b.*?\bappeared first on\b.*$", re.I)
 
 def clean_summary(text: str) -> str:
     """Collapse whitespace, drop the WordPress footer, and drop feed placeholder text."""
-    text = FEED_FOOTER_RE.sub('', re.sub(r'\s+', ' ', text or '').strip()).strip()
+    text = tidy_text(FEED_FOOTER_RE.sub('', re.sub(r'\s+', ' ', text or '').strip()))
     return '' if text.lower().strip('.: ') in JUNK_SUMMARIES else text
 
 
@@ -394,7 +418,10 @@ def previewable(url: str) -> bool:
 
 
 async def _fetch_one_preview(session, semaphore, url):
-    description = None
+    """A miss is remembered only when the site answered. A timeout or connection error is not
+    a miss: on a cold cache 25 of 34 pages once timed out under load that answered in under a
+    second alone, and remembering those hid their previews for PREVIEW_MISS_TTL_DAYS."""
+    raw = b""
     async with semaphore:
         try:
             headers = {"User-Agent": BROWSER_UA, "Accept": "text/html,application/xhtml+xml"}
@@ -402,14 +429,15 @@ async def _fetch_one_preview(session, semaphore, url):
                 if response.status == 200 and "html" in response.headers.get("content-type", ""):
                     # read() returns only what is already buffered, which on some hosts is one
                     # small chunk that stops short of <head>
-                    raw = b""
                     async for chunk in response.content.iter_chunked(16384):
                         raw += chunk
                         if len(raw) >= PREVIEW_MAX_BYTES:
                             break
-                    description = extract_meta_description(raw.decode("utf-8", "ignore"))
         except Exception:
-            description = None
+            return url, None
+    # Parsed in a thread so html.parser on a 150 KB page doesn't hold up the other requests
+    description = (await asyncio.to_thread(extract_meta_description, raw.decode("utf-8", "ignore"))
+                   if raw else None)
     save_preview(url, description)
     return url, description
 
@@ -847,7 +875,6 @@ HNCOMPANION_API = "https://app.hncompanion.com/api/posts/"
 STLTODAY_URL = "https://www.stltoday.com"
 BND_URL = "https://www.bnd.com"
 STLPR_URL = "https://www.stlpr.org"
-ALGOLIA_SEARCH_URL = "https://hn.algolia.com/api/v1/search_by_date"
 REQUEST_TIMEOUT = 10
 MAX_HEADLINES = 15
 MAX_TOPIC_HEADLINES = 8  # Smaller cap for the topic-interest sections
@@ -979,40 +1006,58 @@ def section_header(name: str, href: str, symbol: str, color: str) -> str:
     return f"{name} | href={href} sfimage={symbol} sfcolor={color}\n"
 
 
+# Several feeds put the whole post in the summary (14,000 characters on one Nijholt post),
+# which macOS clips into an unreadable block. Non-HN tooltips stop at the last sentence
+# that fits; HN's bullet summaries have their own line budget (fit_tooltip_lines).
+TOOLTIP_MAX_CHARS = 300
+TOOLTIP_MIN_SENTENCE = 100  # a cut earlier than this falls back to a word boundary
+
+
+def preview_text(text: str, max_chars: int = TOOLTIP_MAX_CHARS) -> str:
+    """Tidy a summary and cut it at the last sentence end that fits in max_chars."""
+    text = tidy_text(text)
+    if len(text) <= max_chars:
+        return text
+    ends = [m.end() for m in re.finditer(r'[.!?…]["”’)]?(?=\s)', text[:max_chars + 1])]
+    if ends and ends[-1] >= TOOLTIP_MIN_SENTENCE:
+        return text[:ends[-1]]
+    return cap_tooltip(text, max_chars)
+
+
+def tooltip_param(summary: str, headline: str) -> str:
+    """' tooltip="…"' for a summary, or '' when there is none or it only repeats the
+    headline: a tooltip echoing the row tells you nothing."""
+    text = preview_text(summary)
+    def key(value):
+        return re.sub(r'\W+', ' ', value.lower()).strip()
+    if not text or key(text) == key(headline):
+        return ''
+    # SwiftBar escapes: backslashes first, then quotes and pipes; newlines can't appear
+    # after tidy_text
+    text = text.replace('\\', '\\\\').replace('"', '\\"').replace('|', '\\|')
+    return f' tooltip="{text}"'
+
+
 def format_headline(title, url, tags=None, summary=None, podcast_url=None):
     """Format headlines with full title and summary tooltip, plus the ⌥ podcast row.
     `podcast_url` is the article when `url` is a discussion page."""
     tags_text = f"[{', '.join(tags)}] " if tags else ""
     full_title = f"{tags_text}{title}"
-
-    # Use summary as tooltip if available, otherwise use title
-    tooltip_text = summary if summary else title
-
-    # Escape special characters for SwiftBar:
-    # 1. Escape backslashes first (must be first to avoid double-escaping)
-    tooltip_text = tooltip_text.replace('\\', '\\\\')
-    # 2. Escape double quotes
-    tooltip_text = tooltip_text.replace('"', '\\"')
-    # 3. Escape pipe characters (they have special meaning in SwiftBar)
-    tooltip_text = tooltip_text.replace('|', '\\|')
-    # 4. Escape newlines (raw newlines break SwiftBar's line-based parsing)
-    tooltip_text = tooltip_text.replace('\n', '\\n')
+    tooltip = tooltip_param(summary or '', title)
 
     # Escape title too for any pipes or special chars
     full_title = full_title.replace('|', ' ')  # Remove pipes from display title
     full_title = full_title.replace('"', '\\"')
 
-    return (f"-- {full_title} | href={url} tooltip=\"{tooltip_text}\" trim=false\n"
+    return (f"-- {full_title} | href={url}{tooltip} trim=false\n"
             + podcast_line(full_title, podcast_url or url))
 
 
 def format_stl_headline(article: Article) -> str:
     """Format STLToday article for SwiftBar menu display"""
     display_headline = f"[{article.category}] {article.headline}"
-
-    # Escape quotes in tooltip
-    tooltip_text = article.summary.replace('\\', '\\\\').replace('"', '\\"')
-    return (f"-- {display_headline} | href={article.link} tooltip=\"{tooltip_text}\"\n"
+    tooltip = tooltip_param(article.summary, article.headline)
+    return (f"-- {display_headline} | href={article.link}{tooltip}\n"
             + podcast_line(display_headline, article.link))
 
 
@@ -1140,52 +1185,9 @@ def format_stlpr_headline(article: Article) -> str:
     # Use mapped category if available, otherwise use original
     short_category = category_map.get(article.category, article.category)
     display_headline = f"[{short_category}] {article.headline}"
-
-    # Use subtitle/summary as tooltip if available, otherwise use headline
-    tooltip_text = article.summary if article.summary else article.headline
-
-    # Escape quotes in tooltip
-    tooltip_text = tooltip_text.replace('\\', '\\\\').replace('"', '\\"')
-    return (f"-- {display_headline} | href={article.link} tooltip=\"{tooltip_text}\"\n"
+    tooltip = tooltip_param(article.summary, article.headline)
+    return (f"-- {display_headline} | href={article.link}{tooltip}\n"
             + podcast_line(display_headline, article.link))
-
-
-async def fetch_hn_topic(session, queries, max_items=MAX_TOPIC_HEADLINES, since_epoch=None):
-    """Search HN story titles via Algolia for exact-phrase queries; dedupe, newest first.
-
-    since_epoch keeps a quiet topic honest: without it these searches happily return the same
-    hits for months, because a niche phrase has no fresher stories to offer.
-    """
-    numeric_filters = ['points>5']
-    if since_epoch:
-        numeric_filters.append(f'created_at_i>{int(since_epoch)}')
-    hits_by_id = {}
-    for query in queries:
-        try:
-            params = {
-                'query': f'"{query}"',
-                'tags': 'story',
-                'restrictSearchableAttributes': 'title',
-                'advancedSyntax': 'true',
-                'numericFilters': ','.join(numeric_filters),
-                'hitsPerPage': str(max_items),
-            }
-            async with session.get(ALGOLIA_SEARCH_URL, params=params) as response:
-                response.raise_for_status()
-                data = await response.json()
-            for hit in data.get('hits', []):
-                hits_by_id.setdefault(hit.get('objectID'), hit)
-        except Exception:
-            continue
-    # Dedupe reposts: the same title submitted as separate stories — keep the highest-scoring
-    hits_by_title = {}
-    for hit in hits_by_id.values():
-        key = re.sub(r'\W+', ' ', hit.get('title', '').lower()).strip()
-        best = hits_by_title.get(key)
-        if best is None or (hit.get('points', 0) or 0) > (best.get('points', 0) or 0):
-            hits_by_title[key] = hit
-    hits = sorted(hits_by_title.values(), key=lambda h: h.get('created_at_i', 0), reverse=True)
-    return hits[:max_items]
 
 
 async def fetch_service_summaries(session, story_ids, llm: bool) -> dict:
@@ -1454,6 +1456,10 @@ async def fetch_stltoday(buffer=None):
                             category=category
                         ).with_full_link(STLTODAY_URL)
 
+                        # The Picks block repeats Top stories without their summaries;
+                        # the first block a story appears in keeps it
+                        if any(a.link == article.link for a in articles):
+                            continue
                         articles.append(article)
 
                         if len(articles) >= MAX_HEADLINES:
@@ -1608,17 +1614,17 @@ async def fetch_stlpr(buffer=None):
 
 @dataclass
 class Topic:
-    """A themed section: a handful of feeds, optionally supplemented by fresh Hacker News hits.
+    """A themed section: a handful of feeds merged newest first.
 
     max_age_days is what keeps a section honest — a feed that stops publishing (Stronger By
-    Science went quiet for months) drops out instead of filling the section with last spring.
+    Science went quiet for months before it was dropped) falls out instead of filling the
+    section with last spring.
     """
     name: str
     home_url: str
     symbol: str          # SF Symbol for the header row
     color: str           # its "light,dark" colour pair (see section_header)
-    feeds: tuple
-    hn_queries: tuple = ()
+    feeds: tuple         # (url, tag) pairs, or (url, tag, cap) to hold one feed under per_feed_max
     max_items: int = MAX_TOPIC_HEADLINES
     max_age_days: int = 21
     per_feed_max: int = 3
@@ -1633,7 +1639,6 @@ class TopicItem:
     link: str            # what the row opens
     tag: str
     summary: str = ''
-    preview_url: str = ''  # article behind an HN discussion link, for the tooltip
 
 
 # Illinois Answers publishes most investigations a second time in Spanish, and nothing in
@@ -1690,6 +1695,7 @@ TOPICS = (
             ("https://lucumr.pocoo.org/feed.atom", "Ronacher"),
             ("https://huggingface.co/blog/feed.xml", "HF"),
             # The llms tag, not his full feed: the full feed is mostly Datasette posts
+            # ("Quoting …" posts are excluded below: short quotes took both of his rows)
             ("https://simonwillison.net/tags/llms.atom", "Willison"),
             ("https://www.interconnects.ai/feed", "Interconnects"),
             ("https://magazine.sebastianraschka.com/feed", "Raschka"),
@@ -1699,8 +1705,8 @@ TOPICS = (
         max_items=20,
         max_age_days=30,
         per_feed_max=2,
-        # Latent Space's two recurring non-stories
-        exclude=r"Subscriber Exclusive|not much happened",
+        # Latent Space's two recurring non-stories, and Willison's quote posts
+        exclude=r"Subscriber Exclusive|not much happened|^Quoting ",
     ),
     Topic(
         name="Homelab/NixOS",
@@ -1721,8 +1727,9 @@ TOPICS = (
             ("https://www.derekseaman.com/feed", "Seaman"),
             ("https://fzakaria.com/feed.xml", "Zakaria"),
             ("https://blog.thalheim.io/index.xml", "Mic92"),
-            ("https://wimpysworld.com/rss.xml", "Wimpress"),
             ("https://selfh.st/rss/", "selfh.st"),
+            # Security advisories, releases and community projects, ~3 a week
+            ("https://discourse.nixos.org/c/announcements/8.rss", "NixOS"),
         ),
         max_items=20,
         max_age_days=30,
@@ -1735,7 +1742,8 @@ TOPICS = (
         color="#C9082A,#DB092E",
         feeds=(
             ("https://www.espn.com/espn/rss/nba/news", "ESPN"),
-            ("https://basketball.realgm.com/rss/wiretap/0/0.xml", "RealGM"),
+            # An injury and transactions wire that often posts the same story twice
+            ("https://basketball.realgm.com/rss/wiretap/0/0.xml", "RealGM", 2),
         ),
         max_age_days=7,
         per_feed_max=4,
@@ -1769,11 +1777,12 @@ TOPICS = (
     ),
     Topic(
         name="EV / Solar",
-        home_url="https://electrek.co",
+        home_url="https://electrek.co/guides/solar-power/",
         symbol="bolt.car",
         color="#2E7D32,#2E7D32",
         feeds=(
-            ("https://electrek.co/feed/", "Electrek"),
+            # The solar guide, not the main feed: that posts ~11 a day, mostly cars and gear
+            ("https://electrek.co/guides/solar-power/feed/", "Electrek"),
             ("https://www.pv-magazine.com/feed/", "PV"),
             ("https://www.canarymedia.com/rss", "Canary"),
         ),
@@ -1789,7 +1798,6 @@ TOPICS = (
             ("https://www.physiologicallyspeaking.com/feed", "Physiology"),
             ("https://www.outsideonline.com/health/training-performance/feed/", "Outside"),
             ("https://www.barbellmedicine.com/feed/", "Barbell Med"),
-            ("https://www.strongerbyscience.com/feed/", "SBS"),
         ),
         max_age_days=45,
     ),
@@ -1810,12 +1818,12 @@ TOPICS = (
             # eVTOL, airline and defense news, plus author and category pages
             (google_news_feed("site:ainonline.com/aviation-news/business-aviation", 14), "AIN"),
             ("https://nbaa.org/feed/", "NBAA"),
-            # Business Jet Traveler has no working feed either
-            (google_news_feed("site:bjtonline.com", 45), "BJT"),
         ),
         max_items=18,
         max_age_days=45,
         per_feed_max=3,
+        # NBAA's award and event releases. "NBAA Welcomes …" stays: those are bill passages
+        exclude=r"^NBAA (?:Bestows|Congratulates|Honors)\b|\bto Keynote\b",
     ),
 )
 
@@ -1823,6 +1831,18 @@ TOPICS = (
 def entry_time(entry) -> int:
     published = entry.get('published_parsed') or entry.get('updated_parsed')
     return calendar.timegm(published) if published else 0
+
+
+def parse_topic_feed(url: str) -> list:
+    """(when, title, summary, link) per entry, newest first. Runs in a thread: feedparser
+    blocks on the network and BeautifulSoup on full-post summaries is slow."""
+    # SECURITY: sanitize_html is off because a summary is only ever reduced to plain text by
+    # BeautifulSoup's get_text, never rendered as HTML. The sanitizer was ~65% of the parse CPU
+    # on these feeds (12 MB of full posts), and holding the GIL that long stalled the event
+    # loop until in-flight preview requests timed out.
+    feed = feedparser.parse(url, sanitize_html=False, resolve_relative_uris=False)
+    entries = sorted(getattr(feed, 'entries', []), key=entry_time, reverse=True)
+    return [(entry_time(entry), *topic_entry_text(entry), entry.get('link', '')) for entry in entries]
 
 
 def topic_entry_text(entry) -> tuple:
@@ -1838,8 +1858,10 @@ def topic_entry_text(entry) -> tuple:
         if outlet:
             title = re.sub(rf"\s*(\|[^|]*)?-\s*{re.escape(outlet)}\s*$", '', title)
         return title.strip(), ''
-    summary_html = entry.get('summary', '')
-    return title, clean_summary(BeautifulSoup(summary_html, 'html.parser').get_text(' ', strip=True))
+    soup = BeautifulSoup(entry.get('summary', ''), 'html.parser')
+    for nav in soup.find_all('nav'):  # Hugo's "Table of contents" block (Nijholt)
+        (nav.find_parent('details') or nav).decompose()
+    return title, clean_summary(soup.get_text(' ', strip=True))
 
 
 def dedupe_topic_items(items, max_items):
@@ -1847,7 +1869,7 @@ def dedupe_topic_items(items, max_items):
     seen_titles, seen_links, deduped = set(), set(), []
     for item in sorted(items, key=lambda entry: entry.when, reverse=True):
         title_key = re.sub(r'\W+', ' ', item.title.lower()).strip()
-        link_key = (item.preview_url or item.link).split('?')[0].rstrip('/')
+        link_key = item.link.split('?')[0].rstrip('/')
         if title_key in seen_titles or (link_key and link_key in seen_links):
             continue
         seen_titles.add(title_key)
@@ -1856,37 +1878,6 @@ def dedupe_topic_items(items, max_items):
         if len(deduped) >= max_items:
             break
     return deduped
-
-
-async def fetch_topic_hn_items(topic, cutoff):
-    """Hacker News hits for a topic, newer than cutoff, with discussion summaries where cached.
-
-    No paid call here, local or on the service (llm=0) — niche stories are rarely worth one; a
-    story without a cached discussion summary falls back to the linked article's own blurb in
-    render_topic.
-    """
-    try:
-        timeout = ClientTimeout(total=REQUEST_TIMEOUT)
-        async with aiohttp.ClientSession(timeout=timeout, connector=aiohttp.TCPConnector(ssl=False)) as session:
-            hits = await fetch_hn_topic(session, topic.hn_queries,
-                                        max_items=topic.per_feed_max, since_epoch=cutoff)
-            summaries = await resolve_hn_summaries(session, hits)
-    except Exception:
-        return []  # The feeds carry the section on their own
-
-    items = []
-    for hit in hits:
-        story_id = hit.get('objectID')
-        summary = summaries.get(story_id)
-        items.append(TopicItem(
-            when=hit.get('created_at_i', 0) or 0,
-            title=hit.get('title', 'Untitled'),
-            link=f"{HN_URL}item?id={story_id}",
-            tag=f"{hit.get('points', 0) or 0}↑ HN",
-            summary=format_hn_tooltip(summary) if summary else '',
-            preview_url=hit.get('url') or '',
-        ))
-    return items
 
 
 async def render_topic(topic: Topic, buffer=None):
@@ -1898,56 +1889,51 @@ async def render_topic(topic: Topic, buffer=None):
     cutoff = time.time() - topic.max_age_days * 86400
 
     parsed = await asyncio.gather(
-        *(asyncio.to_thread(feedparser.parse, feed_url) for feed_url, _ in topic.feeds),
+        *(asyncio.to_thread(parse_topic_feed, feed[0]) for feed in topic.feeds),
         return_exceptions=True,
     )
 
     items = []
-    for (_, tag), feed in zip(topic.feeds, parsed):
-        if isinstance(feed, BaseException):
+    for (_, tag, *cap), entries in zip(topic.feeds, parsed):
+        if isinstance(entries, BaseException):
             continue  # A failing feed is skipped, not fatal
+        limit = cap[0] if cap else topic.per_feed_max
         kept = 0
-        # Sorted because Google News search feeds come in relevance order
-        for entry in sorted(getattr(feed, 'entries', []), key=entry_time, reverse=True):
-            if kept >= topic.per_feed_max:
+        # Newest first (sorted, because Google News search feeds come in relevance order)
+        for when, title, summary, link in entries:
+            if kept >= limit:
                 break
-            title, summary = topic_entry_text(entry)
             if topic.exclude and re.search(topic.exclude, title):
                 continue
             if topic.include and not re.search(topic.include, title):
                 continue
-            when = entry_time(entry)
             if when < cutoff:
                 break  # newest first, so the rest are older still
-            items.append(TopicItem(
-                when=when,
-                title=title,
-                link=entry.get('link', ''),
-                tag=tag,
-                summary=summary,
-            ))
+            items.append(TopicItem(when=when, title=title, link=link, tag=tag, summary=summary))
             kept += 1
-
-    if topic.hn_queries:
-        items.extend(await fetch_topic_hn_items(topic, cutoff))
 
     items = dedupe_topic_items(items, topic.max_items)
     if not items:
         buffer.write(f"--No stories in the last {topic.max_age_days} days | color=gray\n")
         return
 
+    # A summary the feed cut short ("…the FAA and Japanese CAA...", OPSGROUP) counts as missing
     previews = await fetch_previews(
-        item.preview_url or item.link
-        for item in items if len(item.summary) < PREVIEW_SHORT_SUMMARY
+        item.link for item in items
+        if len(item.summary) < PREVIEW_SHORT_SUMMARY or item.summary.endswith(('...', '…'))
     )
     for item in items:
-        preview = previews.get(item.preview_url or item.link, '')
-        summary = max((item.summary, preview), key=len)
-        buffer.write(format_headline(item.title, item.link, tags=[item.tag], summary=summary or None,
-                                     podcast_url=item.preview_url or item.link))
+        summary = max((item.summary, previews.get(item.link, '')), key=len)
+        buffer.write(format_headline(item.title, item.link, tags=[item.tag], summary=summary or None))
 
 
 async def main():
+    # ~45 topic feeds download in threads, and aiohttp resolves DNS on the same default pool
+    # (CPU count + 4 threads). Preview requests queued their lookups behind the feeds and hit
+    # PREVIEW_TIMEOUT: on a cold cache 18 of 41 previews arrived with the default pool, 39
+    # with this one.
+    asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(max_workers=64))
+
     # Menubar Symbol
     print("􀤦")
     print("---")
