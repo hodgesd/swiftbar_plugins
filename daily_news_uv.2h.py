@@ -10,7 +10,7 @@
 # ///
 
 # <swiftbar.title>Combined Tech News</swiftbar.title>
-# <swiftbar.version>v3.5</swiftbar.version>
+# <swiftbar.version>v3.6</swiftbar.version>
 # <swiftbar.author>Derrick Hodges</swiftbar.author>
 # <swiftbar.author.github>hodgesd</swiftbar.author.github>
 # <swiftbar.desc>Combines STLToday, STL PR, BND, Techmeme, Lobste.rs, Hacker News, and the Illinois, Local & Agentic AI, Homelab/NixOS, NBA, Local Hoops, EV/Solar, Fitness 50+ and Business Aviation topics in one dropdown</swiftbar.desc>
@@ -1283,8 +1283,11 @@ async def fetch_techmeme(buffer=None):
 async def fetch_hnt(buffer=None):
     if buffer is None:
         buffer = StringIO()
-    # Use Algolia API for richer metadata in a single request
-    algolia_url = "https://hn.algolia.com/api/v1/search?tags=front_page&hitsPerPage=15"
+    # Algolia carries points, comments and titles in one request, but it sorts front-page
+    # stories by points, which floats day-old stories over rising ones. topstories.json is
+    # HN's own front-page order, so the hits are re-sorted by it before taking the top rows.
+    algolia_url = "https://hn.algolia.com/api/v1/search?tags=front_page&hitsPerPage=40"
+    topstories_url = "https://hacker-news.firebaseio.com/v0/topstories.json"
     buffer.write(section_header("Hacker News", HN_URL, "y.square.fill", "#E25B00,#FF6600"))
 
     try:
@@ -1294,7 +1297,15 @@ async def fetch_hnt(buffer=None):
                 response.raise_for_status()
                 data = await response.json()
 
-            hits = data.get("hits", [])[:MAX_HEADLINES]
+            hits = data.get("hits", [])
+            try:
+                async with session.get(topstories_url) as response:
+                    response.raise_for_status()
+                    rank = {str(story_id): i for i, story_id in enumerate(await response.json())}
+                hits.sort(key=lambda hit: rank.get(hit.get("objectID"), len(rank)))
+            except (aiohttp.ClientError, TimeoutError, ValueError):
+                hits.sort(key=lambda hit: hit.get("points") or 0, reverse=True)  # Algolia's order
+            hits = hits[:MAX_HEADLINES]
 
             # Layered lookup: local cache -> shared service -> HN Companion -> llm (front page only)
             summaries = await resolve_hn_summaries(session, hits, llm=True)
@@ -1368,6 +1379,18 @@ async def fetch_lobsters(buffer=None):
             if not url.startswith('http'):
                 url = f"{LOBSTERS_URL}{url}"  # Ask-style posts link back into lobste.rs
             tags = [tag.text for tag in story.select(".tags a")][:2]
+            # The row opens the comments page, like Hacker News; the article stays the
+            # preview and podcast source. Fall back to the article if the link is missing.
+            comments_elem = story.select_one(".comments_label a")
+            comments_url = f"{LOBSTERS_URL}{comments_elem['href']}" if comments_elem else url
+            # Same "[score↑] title (comments􀌪)" shape as Hacker News, tags trailing so the
+            # headline leads. The label reads "no comments" at zero.
+            score_elem = story.select_one(".upvoter")
+            score = score_elem.text.strip() if score_elem else "?"
+            count = re.match(r"\d+", comments_elem.text.strip()) if comments_elem else None
+            title = f"[{score}↑] {title} ({count.group() if count else 0}􀌪)"
+            if tags:
+                title += f" · {', '.join(tags)}"
 
             # Try to extract description if available
             summary = ''
@@ -1375,15 +1398,16 @@ async def fetch_lobsters(buffer=None):
             if desc_elem:
                 summary = clean_summary(desc_elem.text)
 
-            items.append((title, url, tags, summary))
+            items.append((title, url, comments_url, summary))
         except Exception:
             continue
 
     # .description is the submitter's own note and is empty for nearly every link post,
     # so read the linked article's own blurb instead
     previews = await fetch_previews(url for _, url, _, summary in items if not summary)
-    for title, url, tags, summary in items:
-        buffer.write(format_headline(title, url, tags, summary or previews.get(url)))
+    for title, url, comments_url, summary in items:
+        buffer.write(format_headline(title, comments_url, summary=summary or previews.get(url),
+                                     podcast_url=url))
 
 
 async def fetch_stltoday(buffer=None):
