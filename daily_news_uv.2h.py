@@ -180,7 +180,8 @@ def podcast_line(label: str, url: Optional[str]) -> str:
 # usual; ⇧-click opens a copy to read instead: Apple News when it carries the story (the
 # News+ subscription covers many), else archive.today's newest snapshot, which may ask for a
 # CAPTCHA or have no copy. SwiftBar can only swap a row for ⌥, so the row can't change while
-# ⇧ is held; the click runs this file, which checks the key. Add a site here to lock it.
+# ⇧ is held; the click runs this file, which checks the key, so keep ⇧ down until the page
+# opens (let go sooner and the original may open). Add a site here to lock it.
 PAYWALLED_SITES = ("stltoday.com", "nytimes.com", "wsj.com", "ft.com", "bloomberg.com",
                    "washingtonpost.com", "theinformation.com", "reuters.com")
 # Query params that mark a subscriber's gift link (Techmeme often uses them): the article
