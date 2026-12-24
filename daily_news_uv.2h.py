@@ -10,7 +10,7 @@
 # ///
 
 # <swiftbar.title>Combined Tech News</swiftbar.title>
-# <swiftbar.version>v3.7</swiftbar.version>
+# <swiftbar.version>v3.8</swiftbar.version>
 # <swiftbar.author>Derrick Hodges</swiftbar.author>
 # <swiftbar.author.github>hodgesd</swiftbar.author.github>
 # <swiftbar.desc>Combines STLToday, STL PR, BND, Techmeme, Lobste.rs, Hacker News, and the Illinois, Local & Agentic AI, Homelab/NixOS, NBA, Local Hoops, EV/Solar, Fitness 50+ and Business Aviation topics in one dropdown</swiftbar.desc>
@@ -18,26 +18,43 @@
 
 import asyncio
 import calendar
+import ctypes
 import datetime
 import functools
+import hashlib
+import json
+import os
 import re
-from dataclasses import dataclass
+import shutil
+import subprocess
+import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from typing import Optional
+from urllib.parse import parse_qs, quote_plus, urlsplit
+
+
+def shift_held() -> bool:
+    """Whether ⇧ is down right now. Reading modifier state needs no macOS permission."""
+    cg = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+    cg.CGEventSourceFlagsState.argtypes = [ctypes.c_int32]
+    cg.CGEventSourceFlagsState.restype = ctypes.c_uint64
+    return bool(cg.CGEventSourceFlagsState(0) & 0x20000)  # combined session, shift mask
+
+
+# A click on a 􀎡 row runs `--open <url> <article>` (see "Paywalled headlines" below). This
+# sits above the third-party imports because they take longer than a quick ⇧-click holds the
+# key (0.18s against 0.04s on the mini), and so an ordinary click stays quick. With ⇧ down
+# it falls through to the bottom of the file.
+if __name__ == "__main__" and sys.argv[1:2] == ["--open"] and not shift_held():
+    sys.exit(subprocess.run(["/usr/bin/open", sys.argv[2]], check=False).returncode)
 
 import aiohttp
 import feedparser
 import requests
 from aiohttp import ClientTimeout
 from bs4 import BeautifulSoup
-import hashlib
-import json
-import os
-import shutil
-import subprocess
-import sys
-import time
-from urllib.parse import parse_qs, quote_plus, urlsplit
 
 # Cache directory for HN comment summaries. A story's file holds either a summary (from HN
 # Companion or the llm path) or a miss marker: the llm path failed for it recently.
@@ -138,6 +155,11 @@ NO_PODCAST_HOSTS = {"news.google.com", "youtube.com", "www.youtube.com", "m.yout
                     "youtu.be"}
 
 
+def is_param_url(url: Optional[str]) -> bool:
+    """Whether `url` is a web address that fits in a double-quoted SwiftBar param."""
+    return bool(url) and url.startswith(("http://", "https://")) and not re.search(r'[\s"]', url)
+
+
 def podcast_line(label: str, url: Optional[str]) -> str:
     """The ⌥ alternate of a headline row: queues `url` on the read-later podcast.
 
@@ -145,14 +167,57 @@ def podcast_line(label: str, url: Optional[str]) -> str:
     must directly follow its headline at the same depth. `label` is that row's escaped text.
     Empty when there is no article URL, the URL can't be a SwiftBar param, or no token.
     Also empty for hosts in NO_PODCAST_HOSTS, where every send would come back a failure."""
-    if not url or not url.startswith(("http://", "https://")) or re.search(r'[\s"]', url):
-        return ""
-    if urlsplit(url).hostname in NO_PODCAST_HOSTS:
+    if not is_param_url(url) or urlsplit(url).hostname in NO_PODCAST_HOSTS:
         return ""
     if podcast_token() is None:
         return ""
     return (f'-- Podcast · {label} | bash="{PLUGIN_PATH}" param1=--podcast param2="{url}" '
             f'terminal=false sfimage=headphones alternate=true trim=false\n')
+
+
+# ── Paywalled headlines ──────────────────────────────────────────────────────────────────
+# A headline whose article is on one of these sites ends in a lock (􀎡). A click opens it as
+# usual; ⇧-click opens a copy to read instead: Apple News when it carries the story (the
+# News+ subscription covers many), else archive.today's newest snapshot, which may ask for a
+# CAPTCHA or have no copy. SwiftBar can only swap a row for ⌥, so the row can't change while
+# ⇧ is held; the click runs this file, which checks the key, so keep ⇧ down until the page
+# opens (let go sooner and the original may open). Add a site here to lock it.
+PAYWALLED_SITES = ("stltoday.com", "nytimes.com", "wsj.com", "ft.com", "bloomberg.com",
+                   "washingtonpost.com", "theinformation.com", "reuters.com")
+# Query params that mark a subscriber's gift link (Techmeme often uses them): the article
+# should already open in full, so no lock. NYT; WSJ; Bloomberg and FT; Washington Post.
+GIFT_PARAMS = {"unlocked_article_code", "st", "accessToken", "pwapi_token"}
+ARCHIVE_NEWEST = "https://archive.ph/newest/"
+
+
+def is_paywalled(url: Optional[str]) -> bool:
+    if not is_param_url(url):
+        return False
+    parts = urlsplit(url)
+    host = parts.hostname or ""
+    return (any(host == site or host.endswith("." + site) for site in PAYWALLED_SITES)
+            and not GIFT_PARAMS & parse_qs(parts.query).keys())
+
+
+def headline_row(label: str, url: str, article_url: Optional[str], params: str = "") -> str:
+    """A headline and its ⌥ podcast alternate. `label` is escaped text, `params` any further
+    SwiftBar params. `article_url` differs from `url` on rows that open a discussion page,
+    and is None when there is no article."""
+    action = f"href={url}"
+    text = label
+    if is_paywalled(article_url) and is_param_url(url):
+        text = f"{label} 􀎡"
+        action = (f'bash="{PLUGIN_PATH}" param1=--open param2="{url}" param3="{article_url}" '
+                  f'terminal=false')
+    return f"-- {text} | {action}{params}\n" + podcast_line(label, article_url)
+
+
+def open_readable(url: str) -> int:
+    """⇧-click: open a readable copy of the paywalled article at `url`."""
+    page = url.split("#")[0].split("?")[0]  # both indexes file articles without the query
+    article_id = lookup_apple_news_ids([page]).get(page)
+    target = f"https://apple.news/{article_id}" if article_id else ARCHIVE_NEWEST + page
+    return subprocess.run(["/usr/bin/open", target], check=False).returncode
 
 
 def notify(title: str, message: str) -> None:
@@ -929,6 +994,7 @@ def google_news_feed(query: str, days: int) -> str:
 # uses: SHA-256 of the article URL, truncated, picks one of a few thousand protobuf buckets
 # (~0.5 MB each) listing hash -> article id. A URL's article id never changes, so hits are
 # cached and only new stories (and ones News doesn't have yet) cost a bucket download.
+# A ⇧-click on a paywalled headline looks its article up here too, uncached (open_readable).
 APPLE_NEWS_INDEX = "https://news-assets.apple.com/owl-bucket-groups/"
 APPLE_NEWS_IDS_FILE = os.path.expanduser("~/.cache/swiftbar-plugins/bnd_apple_news.json")
 
@@ -1038,9 +1104,9 @@ def tooltip_param(summary: str, headline: str) -> str:
     return f' tooltip="{text}"'
 
 
-def format_headline(title, url, tags=None, summary=None, podcast_url=None):
+def format_headline(title, url, tags=None, summary=None, article_url=None):
     """Format headlines with full title and summary tooltip, plus the ⌥ podcast row.
-    `podcast_url` is the article when `url` is a discussion page."""
+    `article_url` is the article when `url` is a discussion page."""
     tags_text = f"[{', '.join(tags)}] " if tags else ""
     full_title = f"{tags_text}{title}"
     tooltip = tooltip_param(summary or '', title)
@@ -1049,16 +1115,14 @@ def format_headline(title, url, tags=None, summary=None, podcast_url=None):
     full_title = full_title.replace('|', ' ')  # Remove pipes from display title
     full_title = full_title.replace('"', '\\"')
 
-    return (f"-- {full_title} | href={url}{tooltip} trim=false\n"
-            + podcast_line(full_title, podcast_url or url))
+    return headline_row(full_title, url, article_url or url, f"{tooltip} trim=false")
 
 
 def format_stl_headline(article: Article) -> str:
     """Format STLToday article for SwiftBar menu display"""
     display_headline = f"[{article.category}] {article.headline}"
     tooltip = tooltip_param(article.summary, article.headline)
-    return (f"-- {display_headline} | href={article.link}{tooltip}\n"
-            + podcast_line(display_headline, article.link))
+    return headline_row(display_headline, article.link, article.link, tooltip)
 
 
 def parse_bnd_entries(entries, cutoff: float) -> list:
@@ -1128,6 +1192,31 @@ def find_apple_news_id(bucket: bytes, digest: bytes) -> Optional[str]:
     return None
 
 
+def lookup_apple_news_ids(urls: list) -> dict:
+    """{url: Apple News article id} for the stories in Apple's index, read over the network.
+    Any failure leaves out the remaining stories."""
+    ids = {}
+    # SECURITY: verified TLS (requests, not the ssl=False aiohttp sessions above), since the
+    # index decides where a click goes.
+    try:
+        if urls:
+            config = requests.get(APPLE_NEWS_INDEX + "currentBucketGroupConfig",
+                                  timeout=REQUEST_TIMEOUT)
+            config.raise_for_status()
+            config = dict(protobuf_fields(dict(protobuf_fields(config.content))[1]))
+            group, bucket_count, hash_length = config[1], config[2], config[3]
+            for url in urls:
+                digest, bucket = apple_news_hash(url, hash_length, bucket_count)
+                reply = requests.get(f"{APPLE_NEWS_INDEX}{group}/index/{bucket}",
+                                     timeout=REQUEST_TIMEOUT)
+                reply.raise_for_status()
+                if article_id := find_apple_news_id(reply.content, digest):
+                    ids[url] = article_id
+    except (requests.RequestException, ValueError, KeyError, IndexError):
+        pass
+    return ids
+
+
 def apple_news_links(urls: list) -> dict:
     """{bnd.com URL: https://apple.news/<id>} for the stories Apple News carries.
 
@@ -1139,25 +1228,7 @@ def apple_news_links(urls: list) -> dict:
     except (OSError, ValueError):
         known = {}
     ids = {url: known[url] for url in urls if url in known}
-    missing = [url for url in urls if url not in ids]
-    # SECURITY: verified TLS (requests, not the ssl=False aiohttp sessions above), since the
-    # index decides where a click goes.
-    try:
-        if missing:
-            config = requests.get(APPLE_NEWS_INDEX + "currentBucketGroupConfig",
-                                  timeout=REQUEST_TIMEOUT)
-            config.raise_for_status()
-            config = dict(protobuf_fields(dict(protobuf_fields(config.content))[1]))
-            group, bucket_count, hash_length = config[1], config[2], config[3]
-            for url in missing:
-                digest, bucket = apple_news_hash(url, hash_length, bucket_count)
-                reply = requests.get(f"{APPLE_NEWS_INDEX}{group}/index/{bucket}",
-                                     timeout=REQUEST_TIMEOUT)
-                reply.raise_for_status()
-                if article_id := find_apple_news_id(reply.content, digest):
-                    ids[url] = article_id
-    except (requests.RequestException, ValueError, KeyError, IndexError):
-        pass
+    ids.update(lookup_apple_news_ids([url for url in urls if url not in ids]))
     try:
         # Rewritten with only the current stories' ids, so the file never grows.
         os.makedirs(os.path.dirname(APPLE_NEWS_IDS_FILE), exist_ok=True)
@@ -1186,8 +1257,7 @@ def format_stlpr_headline(article: Article) -> str:
     short_category = category_map.get(article.category, article.category)
     display_headline = f"[{short_category}] {article.headline}"
     tooltip = tooltip_param(article.summary, article.headline)
-    return (f"-- {display_headline} | href={article.link}{tooltip}\n"
-            + podcast_line(display_headline, article.link))
+    return headline_row(display_headline, article.link, article.link, tooltip)
 
 
 async def fetch_service_summaries(session, story_ids, llm: bool) -> dict:
@@ -1352,10 +1422,8 @@ async def fetch_hnt(buffer=None):
                     '"', '\\"'
                 )
 
-                buffer.write(
-                    f'-- {formatted_title_escaped} | href={HN_URL}item?id={story_id} tooltip="{tooltip_text}" trim=false\n'
-                    + podcast_line(formatted_title_escaped, hit.get("url"))
-                )
+                buffer.write(headline_row(formatted_title_escaped, f"{HN_URL}item?id={story_id}",
+                                          hit.get("url"), f' tooltip="{tooltip_text}" trim=false'))
     except Exception as e:
         buffer.write(f"-- Error fetching HN: {e} | color=red\n")
 
@@ -1409,7 +1477,7 @@ async def fetch_lobsters(buffer=None):
     previews = await fetch_previews(url for _, url, _, summary in items if not summary)
     for title, url, comments_url, summary in items:
         buffer.write(format_headline(title, comments_url, summary=summary or previews.get(url),
-                                     podcast_url=url))
+                                     article_url=url))
 
 
 async def fetch_stltoday(buffer=None):
@@ -1968,11 +2036,12 @@ async def main():
 def parse_cli(argv):
     """SwiftBar runs the plugin with no arguments. `--summarize <id> [--model M] [-o k=v ...]`
     is the bake-off hook: one story through the llm path, no caches touched. `--podcast <url>`
-    is what a ⌥ headline row runs."""
+    is what a ⌥ headline row runs, and `--open <url> <article>` a 􀎡 one."""
     import argparse
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument('--summarize', metavar='STORY_ID')
     parser.add_argument('--podcast', metavar='URL')
+    parser.add_argument('--open', nargs=2, metavar=('URL', 'ARTICLE'))
     parser.add_argument('--model')
     parser.add_argument('-o', '--option', action='append', metavar='KEY=VALUE',
                         help='replace summary_options; "-o none" sends no options')
@@ -1985,6 +2054,8 @@ def parse_cli(argv):
 
 if __name__ == "__main__":
     cli, cli_options = parse_cli(sys.argv[1:])
+    if cli.open:  # ⇧ was down; shift_held() at the top of the file handled the plain click
+        sys.exit(open_readable(cli.open[1]))
     if cli.podcast:
         sys.exit(send_to_podcast(cli.podcast))
     if cli.summarize:
