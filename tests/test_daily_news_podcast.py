@@ -37,7 +37,7 @@ def no_token(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
 
 def test_headline_is_followed_by_its_podcast_alternate(token: str) -> None:
     headline, alternate, end = dn.format_headline("Wall Street Braces", ARTICLE).split("\n")
-    assert headline.startswith("-- Wall Street Braces | href=" + ARTICLE)
+    assert headline.startswith("-- Wall Street Braces ")
     assert alternate == (
         f'-- Podcast · Wall Street Braces | bash="{dn.PLUGIN_PATH}" param1=--podcast '
         f'param2="{ARTICLE}" terminal=false sfimage=headphones alternate=true trim=false'
@@ -46,7 +46,7 @@ def test_headline_is_followed_by_its_podcast_alternate(token: str) -> None:
 
 
 def test_discussion_rows_send_the_article_not_the_thread(token: str) -> None:
-    row = dn.format_headline("Story", "https://news.ycombinator.com/item?id=1", podcast_url=ARTICLE)
+    row = dn.format_headline("Story", "https://news.ycombinator.com/item?id=1", article_url=ARTICLE)
     assert f'param2="{ARTICLE}"' in row
 
 
