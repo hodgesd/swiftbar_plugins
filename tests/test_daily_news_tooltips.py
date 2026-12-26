@@ -58,3 +58,32 @@ def test_a_timeout_is_not_remembered_as_a_miss(monkeypatch: pytest.MonkeyPatch) 
     _, description = asyncio.run(
         dn._fetch_one_preview(TimingOutSession(), asyncio.Semaphore(1), "https://example.com/a"))
     assert description is None and saved == []
+
+
+def test_lobsters_rows_show_the_shared_summary_and_fall_back_to_the_preview(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    def story(sid: str) -> str:
+        return (f'<li><div class="link"><a class="u-url" href="https://example.com/{sid}">Story {sid}</a></div>'
+                f'<div class="comments_label"><a href="/s/{sid}/title">3 comments</a></div></li>')
+
+    async def dom(url):
+        return dn.BeautifulSoup(f'<ol class="stories">{story("abc123")}{story("def456")}</ol>', "html.parser")
+
+    async def served(session, ids, llm, path="hn"):
+        assert (list(ids), llm, path) == (["abc123", "def456"], False, "lobsters")
+        return {"abc123": 'First "point".\n\nA | caveat.'}
+
+    async def previews(urls):
+        assert list(urls) == ["https://example.com/def456"]  # no page fetch for a summarised story
+        return {"https://example.com/def456": "The article's own description."}
+
+    monkeypatch.setattr(dn, "CACHE_DIR", str(tmp_path))
+    monkeypatch.setattr(dn, "getDOM", dom)
+    monkeypatch.setattr(dn, "fetch_service_summaries", served)
+    monkeypatch.setattr(dn, "fetch_previews", previews)
+    buffer = dn.StringIO()
+    asyncio.run(dn.fetch_lobsters(buffer))
+    out = buffer.getvalue()
+    assert 'tooltip="First \\"point\\".\\n\\nA \\| caveat."' in out
+    assert 'tooltip="The article\'s own description."' in out
+    assert dn.get_cached_summary("lobsters-abc123")  # still there off the tailnet
