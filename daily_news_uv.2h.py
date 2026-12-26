@@ -10,7 +10,7 @@
 # ///
 
 # <swiftbar.title>Combined Tech News</swiftbar.title>
-# <swiftbar.version>v3.8</swiftbar.version>
+# <swiftbar.version>v3.9</swiftbar.version>
 # <swiftbar.author>Derrick Hodges</swiftbar.author>
 # <swiftbar.author.github>hodgesd</swiftbar.author.github>
 # <swiftbar.desc>Combines STLToday, STL PR, BND, Techmeme, Lobste.rs, Hacker News, and the Illinois, Local & Agentic AI, Homelab/NixOS, NBA, Local Hoops, EV/Solar, Fitness 50+ and Business Aviation topics in one dropdown</swiftbar.desc>
@@ -1104,12 +1104,25 @@ def tooltip_param(summary: str, headline: str) -> str:
     return f' tooltip="{text}"'
 
 
-def format_headline(title, url, tags=None, summary=None, article_url=None):
+def multiline_tooltip_param(summary: str) -> str:
+    """' tooltip="…"' for an AI summary, keeping its paragraphs and bullets on their own lines."""
+    text = (
+        format_hn_tooltip(summary)
+        .replace("\\", "\\\\")  # Escape backslashes first
+        .replace("\n", "\\n")   # Convert newlines to literal \n for SwiftBar
+        .replace('"', '\\"')    # Escape quotes
+        .replace("|", "\\|")    # Escape pipes
+    )
+    return f' tooltip="{text}"'
+
+
+def format_headline(title, url, tags=None, summary=None, article_url=None, ai_summary=None):
     """Format headlines with full title and summary tooltip, plus the ⌥ podcast row.
-    `article_url` is the article when `url` is a discussion page."""
+    `article_url` is the article when `url` is a discussion page; `ai_summary` is a longer
+    multi-paragraph summary that replaces `summary`."""
     tags_text = f"[{', '.join(tags)}] " if tags else ""
     full_title = f"{tags_text}{title}"
-    tooltip = tooltip_param(summary or '', title)
+    tooltip = multiline_tooltip_param(ai_summary) if ai_summary else tooltip_param(summary or '', title)
 
     # Escape title too for any pipes or special chars
     full_title = full_title.replace('|', ' ')  # Remove pipes from display title
@@ -1260,16 +1273,17 @@ def format_stlpr_headline(article: Article) -> str:
     return headline_row(display_headline, article.link, article.link, tooltip)
 
 
-async def fetch_service_summaries(session, story_ids, llm: bool) -> dict:
+async def fetch_service_summaries(session, story_ids, llm: bool, path: str = "hn") -> dict:
     """One batched GET to the shared hn-summaries service (docs/HN-SUMMARIES.md in nix-config).
-    {} on any failure — off the tailnet, service down, or slow — so the caller falls through."""
+    {} on any failure — off the tailnet, service down, or slow — so the caller falls through.
+    path="lobsters" takes Lobste.rs short ids and only ever answers from the service's cache."""
     base_url = summary_config()['summary_service_url']
     if not base_url or not story_ids:
         return {}
     try:
         timeout = ClientTimeout(total=SERVICE_TOTAL_TIMEOUT[llm], connect=SERVICE_CONNECT_TIMEOUT)
         params = {'ids': ','.join(story_ids), 'llm': '1' if llm else '0'}
-        async with session.get(f"{base_url}/hn", params=params, timeout=timeout) as response:
+        async with session.get(f"{base_url}/{path}", params=params, timeout=timeout) as response:
             if response.status != 200:
                 debug(f"service: HTTP {response.status}")
                 return {}
@@ -1409,23 +1423,35 @@ async def fetch_hnt(buffer=None):
                 else:
                     summary = f"{num_comments} comments"
 
-                # Format summary with visual structure, then escape special characters
-                formatted_summary = format_hn_tooltip(summary)
-                tooltip_text = (
-                    formatted_summary
-                    .replace("\\", "\\\\")  # Escape backslashes first
-                    .replace("\n", "\\n")   # Convert newlines to literal \n for SwiftBar
-                    .replace('"', '\\"')    # Escape quotes
-                    .replace("|", "\\|")    # Escape pipes
-                )
                 formatted_title_escaped = formatted_title.replace("|", " ").replace(
                     '"', '\\"'
                 )
 
                 buffer.write(headline_row(formatted_title_escaped, f"{HN_URL}item?id={story_id}",
-                                          hit.get("url"), f' tooltip="{tooltip_text}" trim=false'))
+                                          hit.get("url"), f"{multiline_tooltip_param(summary)} trim=false"))
     except Exception as e:
         buffer.write(f"-- Error fetching HN: {e} | color=red\n")
+
+def lobsters_id(comments_url: str) -> str:
+    """'12fja2' from https://lobste.rs/s/12fja2/some_title; '' for any other URL."""
+    match = re.match(rf"{re.escape(LOBSTERS_URL)}/s/([a-z0-9]+)", comments_url)
+    return match.group(1) if match else ''
+
+
+async def lobsters_summaries(story_ids) -> dict:
+    """Map Lobste.rs short id -> article summary. A local model writes them a few times a day
+    for every Mac (docs/HN-SUMMARIES.md in nix-config); stories without one are left out. Kept
+    in the local cache too, so they still show off the tailnet."""
+    summaries = {sid: text for sid in story_ids if (text := get_cached_summary(f"lobsters-{sid}"))}
+    missing = [sid for sid in story_ids if sid and sid not in summaries]
+    if missing:
+        async with aiohttp.ClientSession() as session:
+            served = await fetch_service_summaries(session, missing, llm=False, path="lobsters")
+        for sid, text in served.items():
+            summaries[sid] = text
+            save_summary_cache(f"lobsters-{sid}", text)
+    return summaries
+
 
 async def fetch_lobsters(buffer=None):
     if buffer is None:
@@ -1473,11 +1499,13 @@ async def fetch_lobsters(buffer=None):
             continue
 
     # .description is the submitter's own note and is empty for nearly every link post,
-    # so read the linked article's own blurb instead
-    previews = await fetch_previews(url for _, url, _, summary in items if not summary)
+    # so show the shared AI summary, or failing that the linked article's own blurb
+    ai = await lobsters_summaries([lobsters_id(comments_url) for _, _, comments_url, _ in items])
+    previews = await fetch_previews(url for _, url, comments_url, summary in items
+                                    if not summary and lobsters_id(comments_url) not in ai)
     for title, url, comments_url, summary in items:
         buffer.write(format_headline(title, comments_url, summary=summary or previews.get(url),
-                                     article_url=url))
+                                     article_url=url, ai_summary=ai.get(lobsters_id(comments_url))))
 
 
 async def fetch_stltoday(buffer=None):
