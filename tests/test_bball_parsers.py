@@ -9,6 +9,7 @@ import sys
 import time
 from datetime import date, datetime
 from pathlib import Path
+from urllib.parse import unquote
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -608,3 +609,41 @@ def test_next_up_puts_each_teams_rank_in_front_of_its_name(capsys, monkeypatch):
     assert rows[2].endswith("#2 Vincennes University at #9 SWIC")
     assert rows[3].endswith("Mascoutah at 4A #20 Belleville West")
     assert rows[4].endswith("Collinsville at O'Fallon")   # a state rank is not shown
+
+
+# --- Standout players --------------------------------------------------------------------
+
+PLAYERS = [
+    {"name": "J'Dyn Lloyd", "school": "Belleville West", "class": 2026, "rank": "IL #3 (247Sports)", "commit": "Missouri State"},
+    {"name": "Ryan Howard Jr.", "school": "Alton", "class": 2027, "rank": "IL #10 (Sun-Times)"},
+    {"name": "Al Second", "school": "Alton", "class": 2028, "rank": "IL #20 (Sun-Times)"},
+    {"name": "Bo Third", "school": "Alton", "class": 2028, "rank": "IL #30 (Sun-Times)"},
+    {"name": "Old Grad", "school": "Belleville West", "class": 2025, "rank": "IL #1 (247Sports)"},
+]
+
+
+def test_players_are_starred_next_to_their_team(capsys, monkeypatch):
+    monkeypatch.setenv("BBALL_FAKE_TODAY", "2026-01-15")
+    west = bb.School(key="https://www.maxpreps.com/il/x/", url="", name="Belleville West Maroons", short="Belleville West",
+                     division_rank="4A #20", schedule=[_game(10, "Home", "Alton", "19:00"), _game(16, "Home", "Alton", "19:00")])
+    college = bb.School(key="swic", url="", name="SWIC", schedule=[_game(17, "Home", "Alton", "19:00")])
+    bb.print_next_up([west, college], 5, [], players=PLAYERS)
+    row, calendar, college_row = capsys.readouterr().out.splitlines()[2:5]
+    assert "Alton (★Howard, Second +1) at 4A #20 Belleville West (★Lloyd) |" in row   # the graduate is gone
+    assert "Alton: Ryan Howard Jr. '27 · IL #10 (Sun-Times); " in row
+    assert "Belleville West: J'Dyn Lloyd '26 · IL #3 (247Sports) · Missouri State commit" in row
+    assert "alternate=true" in calendar and "★" not in unquote(calendar.split("sentence=")[1])
+    assert "★" not in college_row
+
+    bb.print_section([west], "IL", "HS", "in", {"max_past_games": 2, "players": PLAYERS})
+    rows = [line.split(" | ")[0] for line in capsys.readouterr().out.splitlines() if "alternate=true" not in line]
+    assert rows[3] == "--★ J'Dyn Lloyd '26 · IL #3 (247Sports) · Missouri State commit"
+    assert "★" not in rows[5]                                    # a past game
+    assert rows[6] == "--TOMORROW: Alton (★Howard, Second +1) @ 1900"
+
+
+def test_check_names_players_whose_school_matches_nothing():
+    west = bb.School(key="https://www.maxpreps.com/il/x/", url="", short="Belleville West", schedule=[_game(16, "Away", "Alton", "19:00")])
+    assert bb.unmatched_players([west], PLAYERS) == []
+    typo = [{"name": "A B", "school": "Altoon", "class": 2027}]
+    assert bb.unmatched_players([west], typo) == ["A B: no team or opponent is named 'Altoon'"]
