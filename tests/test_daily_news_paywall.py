@@ -1,4 +1,4 @@
-"""The 􀎡 paywalled headline rows and their ⇧-click in daily_news_uv.2h.py.
+"""The 􀎡 paywalled headline rows and what a click on one opens, in daily_news_uv.2h.py.
 
 Run:  uv run --with pytest --with aiohttp --with beautifulsoup4 --with feedparser \
         --with requests pytest tests/test_daily_news_paywall.py
@@ -49,7 +49,7 @@ def test_locked_discussion_row_still_opens_the_thread() -> None:
     ({FT: "AbC123"}, "https://apple.news/AbC123"),
     ({}, f"https://archive.ph/newest/{FT}"),
 ])
-def test_shift_click_prefers_apple_news(monkeypatch: pytest.MonkeyPatch, ids: dict, opened: str) -> None:
+def test_readable_copy_prefers_apple_news(monkeypatch: pytest.MonkeyPatch, ids: dict, opened: str) -> None:
     runs = []
 
     class Done:
@@ -59,3 +59,13 @@ def test_shift_click_prefers_apple_news(monkeypatch: pytest.MonkeyPatch, ids: di
     monkeypatch.setattr(dn.subprocess, "run", lambda argv, check: runs.append(argv) or Done())
     assert dn.open_readable(FT + "?syn=1#comments") == 0
     assert runs == [["/usr/bin/open", opened]]
+
+
+@pytest.mark.parametrize(("url", "shift", "readable"), [
+    (FT, False, True),
+    (FT, True, False),
+    ("https://news.ycombinator.com/item?id=1", False, False),
+    ("https://news.ycombinator.com/item?id=1", True, True),
+])
+def test_shift_swaps_what_a_locked_row_opens(url: str, shift: bool, readable: bool) -> None:
+    assert dn.wants_readable(url, FT, shift) is readable
