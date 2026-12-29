@@ -23,6 +23,7 @@ FT = "https://www.ft.com/content/058e8205-8a60-49b9-9899-e2241c17ff43"
     ("https://www.nytimes.com/2026/12/23/business/nvidia.html?unlocked_article_code=1.aFE&smid=url-share", False),
     ("https://www.wsj.com/politics/policy/emirati-royal-c8add0be?st=HaFMJu", False),
     ("https://www.stlpr.org/news/story", False),
+    ("https://www.stltoday.com/news/local/article_1.html", False),  # subscribed
     ("https://notft.com/story", False),
     ('https://www.ft.com/content/a"b', False),
     (None, False),
