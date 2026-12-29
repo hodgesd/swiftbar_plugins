@@ -592,3 +592,19 @@ def test_arena_scan_keeps_what_it_got_and_gives_up_in_an_outage(monkeypatch, tmp
     state["down"] = "all"
     keys, asked = run()   # incomplete, so it scans again, but not 60 dead requests
     assert keys == ["arena:1", "arenas"] and len(asked) < 10
+
+
+def test_next_up_puts_each_teams_rank_in_front_of_its_name(capsys, monkeypatch):
+    monkeypatch.setenv("BBALL_FAKE_TODAY", "2026-01-15")
+    swic = bb.School(key="swic", url="", name="SWIC", ranking=9,
+                     schedule=[_game(15, "Home", "Vincennes University", "19:30")])
+    vincennes = bb.School(key="vincennes", url="", name="Vincennes", ranking=2)
+    hs = bb.School(key="https://www.maxpreps.com/il/x/", url="", short="Belleville West", ranking=31,
+                   division_rank="4A #20", schedule=[_game(16, "Home", "Mascoutah", "19:00")])
+    unranked_hs = bb.replace(hs, short="O'Fallon", division_rank=None,
+                             schedule=[_game(17, "Home", "Collinsville", "19:00")])
+    bb.print_next_up([swic, hs, unranked_hs], 5, [], [vincennes])
+    rows = [line.split(" | ")[0] for line in capsys.readouterr().out.splitlines() if "alternate=true" not in line]
+    assert rows[2].endswith("#2 Vincennes University at #9 SWIC")
+    assert rows[3].endswith("Mascoutah at 4A #20 Belleville West")
+    assert rows[4].endswith("Collinsville at O'Fallon")   # a state rank is not shown
