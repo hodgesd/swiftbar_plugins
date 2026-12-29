@@ -9,7 +9,7 @@
 # ///
 
 # <swiftbar.title>Local Basketball</swiftbar.title>
-# <swiftbar.version>v4.13</swiftbar.version>
+# <swiftbar.version>v4.14</swiftbar.version>
 # <swiftbar.author>Derrick Hodges</swiftbar.author>
 # <swiftbar.author.github>hodgesd</swiftbar.author.github>
 # <swiftbar.desc>Home games, records and rankings for local high school, JUCO, D1, D2, D3 and NAIA basketball. Teams configurable via ~/.config/swiftbar-plugins/bball.json</swiftbar.desc>
@@ -153,6 +153,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     ],
     "max_past_games": 2,
     "next_up_count": 5,
+    "players_to_watch_count": 5,
 }
 
 FETCH_TIMEOUT_SECONDS = 15
@@ -1533,12 +1534,16 @@ def no_big_games_note(arena: list[School], cfg: dict) -> list[str]:
 
 
 def print_next_up(schools: list[School], count: int, arena: list[School], rivals: list[School] = (),
-                  players: list[dict] = ()) -> None:
-    """The next `count` games, leaving out those already shown in BIG GAMES IN ST. LOUIS.
+                  players: list[dict] = (), watch_count: int = 0) -> None:
+    """The next `count` games, leaving out those already shown in BIG GAMES IN ST. LOUIS, then
+    PLAYERS TO WATCH: the next `watch_count` games after those with a listed player on either team.
     Rivals never play here, but they rank an opponent: "#2 Vincennes University at SWIC"."""
     shown = {a.key.removeprefix("arena:") for a in arena}
-    print_game_rows("NEXT UP", [(s, g) for s, g in upcoming_listed(schools) if espn_event_id(g) not in shown][:count],
-                    ranked=[*schools, *rivals], players=players)
+    pairs = [(s, g) for s, g in upcoming_listed(schools) if espn_event_id(g) not in shown]
+    starred = [(s, g) for s, g in pairs[count:]
+               if players_at(s, short_name(s), players) or players_at(s, g.opponent, players)]
+    for header, games in (("NEXT UP", pairs[:count]), ("PLAYERS TO WATCH", starred[:watch_count])):
+        print_game_rows(header, games, ranked=[*schools, *rivals], players=players)
 
 
 def rank_tag(s: School) -> str:
@@ -1812,7 +1817,8 @@ async def run_menu() -> None:
     print_title(with_arena_games(local, sections["arena"]), state, first_game)
     print_big_games(sections["arena"])
     if state == "in":
-        print_next_up(local, cfg["next_up_count"], sections["arena"], sections["rivals"], cfg.get("players", []))
+        print_next_up(local, cfg["next_up_count"], sections["arena"], sections["rivals"], cfg.get("players", []),
+                      cfg["players_to_watch_count"])
     else:
         print_openers(local, first_game)
     print_section(sections["il"], "IL", "ILLINOIS HIGH SCHOOLS", state, cfg)

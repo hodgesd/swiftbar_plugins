@@ -647,3 +647,17 @@ def test_check_names_players_whose_school_matches_nothing():
     assert bb.unmatched_players([west], PLAYERS) == []
     typo = [{"name": "A B", "school": "Altoon", "class": 2027}]
     assert bb.unmatched_players([west], typo) == ["A B: no team or opponent is named 'Altoon'"]
+
+
+def test_players_to_watch_lists_starred_games_past_next_up(capsys, monkeypatch):
+    monkeypatch.setenv("BBALL_FAKE_TODAY", "2026-01-15")
+    east = bb.School(key="https://www.maxpreps.com/il/x/", url="", name="Belleville East Lancers", short="Belleville East",
+                     schedule=[_game(16, "Home", "Alton", "19:00"), _game(17, "Home", "Triad", "19:00"),
+                               _game(20, "Home", "Alton", "19:00"), _game(23, "Home", "Belleville West", "19:00")])
+    bb.print_next_up([east], 1, [], players=PLAYERS, watch_count=1)
+    rows = [line.split(" | ")[0] for line in capsys.readouterr().out.splitlines() if "alternate=true" not in line]
+    # NEXT UP's Alton game is not repeated, Triad has nobody listed, and one game fills the count.
+    assert rows == ["---", "NEXT UP", "TOMORROW 1900  Alton (★Howard, Second +1) at Belleville East",
+                    "---", "PLAYERS TO WATCH", "TUE      1900  Alton (★Howard, Second +1) at Belleville East"]
+    bb.print_next_up([east], 1, [], watch_count=3)
+    assert "PLAYERS TO WATCH" not in capsys.readouterr().out
