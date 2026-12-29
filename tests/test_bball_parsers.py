@@ -452,6 +452,7 @@ def test_arena_games_any_teams_but_not_tracked_home_games():
         _event("2", "9999", "Duke", "UNC"),
         _event("3", "1947", "Dayton", "Saint Louis", neutral=False, home_id="139"),
         _event("4", "1839", "Drake", "Bradley", status="STATUS_POSTPONED"),
+        {"id": "5", "date": "2026-01-19T00:30Z", "competitions": None},
     ]}
     (s,) = bb.parse_arena_games(data, ARENAS, {"139"})
     g = s.schedule[0]
@@ -471,30 +472,75 @@ def test_arena_game_already_listed_by_a_tracked_team_appears_once(capsys):
     assert "Illinois vs Missouri · Enterprise Center" in out and "NEXT UP" not in out
 
 
-def test_arena_scan_is_daily_and_failed_days_keep_cached_games(monkeypatch, tmp_path):
+def test_stale_team_schedule_yields_to_the_scoreboard():
+    arena = bb.parse_arena_games({"events": [_event("1", "1839", "Illinois", "Missouri")]}, ARENAS, set())
+    game = _game(18, "Neutral", "Missouri", "12:00", game_url="https://www.espn.com/x/_/gameId/1/illinois-missouri")
+    other = _game(20, "Home", "Iowa")
+    merged = bb.with_arena_games([_school("Illinois", game, other, fetch_error="Timeout")], arena)
+    assert merged[0].schedule == [other] and merged[0].fetch_error and merged[1:] == arena
+
+
+def test_week_text_names_only_the_next_arena_game():
+    events = [_event(str(i), "1839", f"Team{i}", "Drake", when=f"2026-03-0{i}T18:00Z") for i in (5, 6, 7)]
+    text = bb.week_text(bb.parse_arena_games({"events": events}, ARENAS, set()))
+    assert "Team5 plays Drake" in text and "Team6" not in text
+
+
+def test_menu_state_counts_an_arena_game_after_the_season():
+    arena = bb.parse_arena_games({"events": [_event("1", "1839", "Kansas", "Missouri")]}, ARENAS, set())
+    assert bb.menu_state([], []) == ("over", None) and bb.menu_state([], arena) == ("in", None)
+
+
+def _arena_runner(monkeypatch, tmp_path, state: dict):
+    """run() -> (school keys, days asked for), against a fake ESPN and clock driven by `state`."""
     monkeypatch.delenv("BBALL_NO_CACHE", raising=False)
     monkeypatch.setattr(bb, "ARENA_CACHE_FILE", tmp_path / "arenas.json")
-    now = [datetime(2026, 1, 15, 8, 0)]
-    monkeypatch.setattr(bb, "now_local", lambda: now[0])
+    monkeypatch.setattr(bb, "now_local", lambda: state["now"])
+    monkeypatch.setattr(bb, "today", lambda: state["now"].date())
     asked: list[str] = []
-    down = [False]
 
     async def fake_fetch(session, url, *, want_json=False):
-        asked.append(url[-8:])
-        if down[0]:
+        day = url[-8:]
+        asked.append(day)
+        state["active"] = state.get("active", 0) + 1
+        state["peak"] = max(state.get("peak", 0), state["active"])
+        await bb.asyncio.sleep(0)
+        state["active"] -= 1
+        if day in state.get("down", ()) or state.get("down") == "all":
             return {}, "Timeout"
-        return {"events": [_event("1", "1839", "Kansas", "Missouri")] if url.endswith("20260118") else []}, None
+        return {"events": state["events"].get(day, [])}, None
 
     monkeypatch.setattr(bb, "fetch", fake_fetch)
 
-    def run() -> list:
+    def run() -> tuple[list[str], list[str]]:
         asked.clear()
-        return bb.asyncio.run(bb.process_arenas(None, bb.DEFAULT_CONFIG))
+        return [s.key for s in bb.asyncio.run(bb.process_arenas(None, bb.DEFAULT_CONFIG))], list(asked)
 
-    assert [s.key for s in run()] == ["arena:1"] and len(asked) == 60
-    now[0] = datetime(2026, 1, 15, 14, 0)
-    assert [s.key for s in run()] == ["arena:1"] and asked == ["20260115"]
-    now[0] = datetime(2026, 1, 16, 8, 0)
-    down[0] = True
-    assert [s.key for s in run()] == ["arena:1", "arenas"] and len(asked) == 60
-    assert run()[-1].fetch_error == "60 of 60 days failed (Timeout)" and len(asked) == 60   # retried
+    return run
+
+
+def test_arena_scan_runs_once_per_calendar_day(monkeypatch, tmp_path):
+    state = {"now": datetime(2026, 1, 15, 7, 0), "events": {"20260118": [_event("1", "1839", "Kansas", "Missouri")]}}
+    run = _arena_runner(monkeypatch, tmp_path, state)
+    keys, asked = run()
+    assert keys == ["arena:1"] and len(asked) == 60
+    assert state["peak"] == bb.FETCH_LIMIT_PER_HOST   # queued days must not burn their timeout
+    # A refresh later that day reads only today, and what it finds survives a failed one.
+    state["now"] = datetime(2026, 1, 15, 14, 0)
+    state["events"]["20260115"] = [_event("2", "1947", "Drake", "Bradley", when="2026-01-15T20:00Z")]
+    assert run() == (["arena:2", "arena:1"], ["20260115"])
+    state["down"] = "all"
+    assert run() == (["arena:2", "arena:1", "arenas"], ["20260115"])
+    # Early the next morning is a new day: scan again so the 60th day is covered.
+    state.update(now=datetime(2026, 1, 16, 2, 0), down=())
+    assert len(run()[1]) == 60
+
+
+def test_arena_scan_keeps_what_it_got_and_gives_up_in_an_outage(monkeypatch, tmp_path):
+    state = {"now": datetime(2026, 1, 15, 7, 0), "down": ["20260116"],
+             "events": {"20260118": [_event("1", "1839", "Kansas", "Missouri")]}}
+    run = _arena_runner(monkeypatch, tmp_path, state)
+    assert run()[0] == ["arena:1", "arenas"]
+    state["down"] = "all"
+    keys, asked = run()   # incomplete, so it scans again, but not 60 dead requests
+    assert keys == ["arena:1", "arenas"] and len(asked) < 10

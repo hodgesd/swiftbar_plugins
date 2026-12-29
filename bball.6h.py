@@ -67,7 +67,7 @@ import os
 import re
 import ssl
 import sys
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Optional
@@ -86,7 +86,7 @@ CACHE_FILE = Path(_XDG_CACHE) / "swiftbar-plugins" / "bball_cache.json"
 CACHE_MAX_AGE_DAYS = 14
 ARENA_CACHE_FILE = CACHE_FILE.with_name("bball_arenas.json")
 ARENA_SCAN_DAYS = 60
-ARENA_SCAN_MAX_AGE = timedelta(hours=20)   # under 24 so a 6-hourly plugin rescans daily
+ARENA_SCAN_MAX_FAILURES = 3   # then stop asking, so an ESPN outage cannot hold up the menu
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "high_schools": [
@@ -1195,6 +1195,12 @@ def parse_arena_games(data: dict, arenas: list[dict], tracked_ids: set[str]) -> 
     games (their sections list those). Each game is a one-game School named for the visitor,
     so the NEXT UP, --today and --week code can use it unchanged."""
     venue_ids = {str(a["espn_id"]) for a in arenas}
+
+    def label(c: dict) -> str:
+        rank = (c.get("curatedRank") or {}).get("current") or 99   # 99 = unranked
+        name = c["team"].get("shortDisplayName") or c["team"].get("displayName", "?")
+        return f"#{rank} {name}" if rank <= 25 else name
+
     out: list[School] = []
     for ev in data.get("events") or []:
         try:
@@ -1210,59 +1216,51 @@ def parse_arena_games(data: dict, arenas: list[dict], tracked_ids: set[str]) -> 
             if status.get("name") in ("STATUS_CANCELED", "STATUS_POSTPONED"):
                 continue
             start = datetime.fromisoformat(ev["date"].replace("Z", "+00:00"))
-            event_id = str(ev["id"])
-        except (KeyError, IndexError, StopIteration, ValueError):
+            game_day, tipoff = espn_day_and_tipoff(ev, comp, start)
+            result = score = None
+            if status.get("completed"):
+                score = f"{away.get('score')}-{home.get('score')}"
+                result = "W" if away.get("winner") else "L"
+            url = f"https://www.espn.com/mens-college-basketball/game/_/gameId/{ev['id']}"
+            name = label(away)
+            out.append(School(key=f"arena:{ev['id']}", url=url, name=name, short=name, schedule=[Game(
+                date=datetime.combine(game_day, datetime.min.time()), home_away="Neutral", opponent=label(home),
+                tipoff_time=tipoff, game_url=url, result=result, score=score, venue=venue.get("fullName"))]))
+        except (AttributeError, KeyError, IndexError, StopIteration, TypeError, ValueError):
             continue
-
-        def label(c: dict) -> str:
-            rank = (c.get("curatedRank") or {}).get("current") or 99   # 99 = unranked
-            name = c["team"].get("shortDisplayName") or c["team"].get("displayName", "?")
-            return f"#{rank} {name}" if rank <= 25 else name
-
-        game_day, tipoff = espn_day_and_tipoff(ev, comp, start)
-        result = score = None
-        if status.get("completed"):
-            score = f"{away.get('score')}-{home.get('score')}"
-            result = "W" if away.get("winner") else "L"
-        url = f"https://www.espn.com/mens-college-basketball/game/_/gameId/{event_id}"
-        name = label(away)
-        out.append(School(key=f"arena:{event_id}", url=url, name=name, short=name, schedule=[Game(
-            date=datetime.combine(game_day, datetime.min.time()), home_away="Neutral", opponent=label(home),
-            tipoff_time=tipoff, game_url=url, result=result, score=score, venue=venue.get("fullName"))]))
     return out
 
 
-def load_arena_cache(settings: list) -> tuple[dict[str, list[School]], bool]:
-    """({scoreboard day: games}, whether the scan is recent enough to skip a rescan).
-    A changed `settings` (arenas or tracked teams) discards the cache."""
+def load_arena_cache(settings: list) -> tuple[dict[str, list[School]], datetime]:
+    """({scoreboard day: games}, time of the last complete scan, datetime.min if none).
+    Changed `settings` (arenas, tracked teams, this Mac's time zone) discard the cache."""
     if os.environ.get("BBALL_NO_CACHE"):
-        return {}, False
+        return {}, datetime.min
     try:
         payload = json.loads(ARENA_CACHE_FILE.read_text())
         if payload["settings"] != settings:
-            return {}, False
+            return {}, datetime.min
         days = {d: [school_from_dict(s) for s in games] for d, games in payload["days"].items()}
-        age = now_local() - datetime.fromisoformat(payload["scanned"])
-        return days, timedelta(0) <= age < ARENA_SCAN_MAX_AGE
+        return days, datetime.fromisoformat(payload["scanned"])
     except Exception:
-        return {}, False
+        return {}, datetime.min
 
 
-def save_arena_cache(days: dict[str, list[School]], settings: list) -> None:
+def save_arena_cache(days: dict[str, list[School]], settings: list, scanned: datetime) -> None:
     try:
         ARENA_CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
         ARENA_CACHE_FILE.write_text(json.dumps({
-            "scanned": now_local().isoformat(), "settings": settings,
+            "scanned": scanned.isoformat(), "settings": settings,
             "days": {d: [school_to_dict(s) for s in games] for d, games in days.items()}}))
     except Exception:
         pass
 
 
 async def process_arenas(session: aiohttp.ClientSession, cfg: dict, rescan: bool = False) -> list[School]:
-    """Arena games for the next ARENA_SCAN_DAYS, one School each. The full scan runs once a
-    day; in between, only today's scoreboard is re-read, for tipoff changes and finals. Days
-    that fail keep their cached games, add an "arenas" entry carrying the error, and leave
-    the cache unsaved so the next refresh retries.
+    """Arena games for the next ARENA_SCAN_DAYS, one School each. The full scan runs on the
+    first refresh of each day; later ones re-read only today's scoreboard, for tipoff changes
+    and finals. Days that fail keep their cached games and add an "arenas" entry carrying the
+    error; the scan then counts as incomplete, so the next refresh repeats it.
 
     One request per day on purpose: ESPN has no venue filter, rejects date ranges, and
     silently cuts a whole-month request off at 1000 games."""
@@ -1270,26 +1268,32 @@ async def process_arenas(session: aiohttp.ClientSession, cfg: dict, rescan: bool
     if not arenas:
         return []
     tracked_ids = {str(c["espn_id"]) for c in cfg["colleges"]}
-    settings = [arenas, sorted(tracked_ids)]
-    cached, fresh = load_arena_cache(settings)
-    scan = rescan or not fresh
+    # Cached tipoffs are in this Mac's zone, so a trip to another zone has to rescan.
+    settings = [arenas, sorted(tracked_ids), datetime.now().astimezone().tzname()]
+    cached, scanned = load_arena_cache(settings)
+    scan = rescan or scanned.date() != today()
     days = [f"{today() + timedelta(days=i):%Y%m%d}" for i in range(ARENA_SCAN_DAYS)]
     by_day = {d: cached.get(d, []) for d in days}
-    wanted = days if scan else days[:1]
-    results = await asyncio.gather(*(
-        fetch(session, f"{ESPN_API}/scoreboard?groups=50&limit=1000&dates={d}", want_json=True) for d in wanted))
     errors: list[str] = []
-    for d, (data, err) in zip(wanted, results):
-        if err or not isinstance(data, dict) or "events" not in data:
+    # Waiting for a free connection counts against a request's timeout, so queue here instead.
+    slots = asyncio.Semaphore(FETCH_LIMIT_PER_HOST)
+
+    async def read_day(d: str) -> None:
+        async with slots:
+            if len(errors) >= ARENA_SCAN_MAX_FAILURES:
+                return
+            data, err = await fetch(session, f"{ESPN_API}/scoreboard?groups=50&limit=1000&dates={d}", want_json=True)
+        if err or not isinstance(data, dict) or not isinstance(data.get("events"), list):
             errors.append(err or "unexpected response")
         else:
             by_day[d] = parse_arena_games(data, arenas, tracked_ids)
-    if scan and not errors:
-        save_arena_cache(by_day, settings)
+
+    await asyncio.gather(*(read_day(d) for d in (days if scan else days[:1])))
+    save_arena_cache(by_day, settings, now_local() if scan and not errors else scanned)
     games = list({s.key: s for found in by_day.values() for s in found}.values())
     if errors:
         games.append(School(key="arenas", url="", name="St. Louis arenas",
-                            fetch_error=f"{len(errors)} of {len(wanted)} days failed ({errors[0]})"))
+                            fetch_error=f"{'scan incomplete' if scan else 'today not refreshed'} ({errors[0]})"))
     return games
 
 
@@ -1299,7 +1303,11 @@ def espn_event_id(g: Game) -> Optional[str]:
 
 
 def with_arena_games(schools: list[School], arena: list[School]) -> list[School]:
-    """`schools` plus the arena games none of them already lists."""
+    """`schools` plus the arena games none of them already lists. A team shown from the stale
+    cache gives up its copy of an arena game, because the scoreboard's is newer."""
+    arena_ids = {a.key.removeprefix("arena:") for a in arena}
+    schools = [replace(s, schedule=[g for g in s.schedule if espn_event_id(g) not in arena_ids])
+               if s.fetch_error else s for s in schools]
     listed = {espn_event_id(g) for s in schools for g in listed_games(s)}
     return schools + [a for a in arena if a.key.removeprefix("arena:") not in listed]
 
@@ -1321,6 +1329,13 @@ def season_state(schools: list[School]) -> tuple[str, Optional[date]]:
     if future:
         return "pre", future[0]
     return "over", None
+
+
+def menu_state(local: list[School], arena: list[School]) -> tuple[str, Optional[date]]:
+    """The tracked teams' season state, except that an arena game nearby always means "in",
+    e.g. a March tournament after the last home game."""
+    state, first_game = season_state(local)
+    return ("in", None) if season_state(arena)[0] == "in" else (state, first_game)
 
 
 def sort_schools(schools: list[School]) -> list[School]:
@@ -1563,16 +1578,21 @@ def week_text(schools: list[School], days: int = 7) -> str:
     """The next `days` days of NEXT UP games, one dated sentence per line (--week). It is
     context for a language model, not for reading aloud, so it opens with today's date:
     the model needs it to resolve 'tonight' or 'Saturday'. Teams with nothing in that
-    window get their next game after it, so 'when does SWIC play next?' has an answer."""
+    window get their next game after it, so 'when does SWIC play next?' has an answer. The
+    arena games count as one team there, or a tournament would list every game."""
     t = today()
     lines = [f"Today is {t:%A, %B %-d, %Y}. Local basketball games in the next {days} days:"]
     upcoming = upcoming_listed(schools)
     games = [(s, g) for s, g in upcoming if (g.date.date() - t).days < days]
     lines += [f"{g.date:%a %b %-d}: {spoken_game(s, g)}." for s, g in games] or ["None."]
+    def team(s: School) -> str:
+        return "arena" if s.key.startswith("arena:") else s.key
+
+    this_week = {team(s) for s, _ in games}
     later: dict[str, tuple[School, Game]] = {}
     for s, g in upcoming:
-        if s.key not in later and all(s is not shown for shown, _ in games):
-            later[s.key] = (s, g)
+        if team(s) not in this_week:
+            later.setdefault(team(s), (s, g))
     if later:
         lines.append(f"Next home or nearby game for teams with none in the next {days} days (a team can also appear above as a visitor):")
         lines += [f"{g.date:%a %b %-d}: {spoken_game(s, g)}." for s, g in later.values()]
@@ -1736,9 +1756,7 @@ async def run_menu() -> None:
     all_schools = [s for group in sections.values() for s in group]
     local = local_schools(sections)
 
-    state, first_game = season_state(local)
-    if season_state(sections["arena"])[0] == "in":   # e.g. a March tournament after the last home game
-        state = "in"
+    state, first_game = menu_state(local, sections["arena"])
 
     print_title(with_arena_games(local, sections["arena"]), state, first_game)
     print_big_games(sections["arena"])
@@ -1788,7 +1806,7 @@ async def run_check() -> int:
           f"in the next {ARENA_SCAN_DAYS} days {arena_error or ''}".rstrip())
     for n in notes:
         print(f"NOTE   {n}")
-    state, first_game = season_state([s for name, g in sections.items() if name != "rivals" for s in g])
+    state, first_game = menu_state(local_schools(sections), arena)
     print(f"season state: {state}" + (f", first game {first_game}" if first_game else ""))
     return 1 if failures else 0
 
