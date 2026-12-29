@@ -409,20 +409,20 @@ def test_today_text_off_season():
 def test_week_text_dates_each_game_and_stops_after_seven_days():
     swic = _school("SWIC", _game(15, "Home", "Lincoln Land", "19:30"), _game(17, "Home", "Lake Land", "15:00"),
                    _game(22, "Home", "Kaskaskia", "19:00"))
-    assert bb.week_text([swic]) == (
+    assert bb.week_text([swic], []) == (
         "Today is Thursday, January 15, 2026. Local basketball games in the next 7 days:\n"
         "Thu Jan 15: SWIC hosts Lincoln Land at 7:30 PM.\n"
         "Sat Jan 17: SWIC hosts Lake Land at 3 PM.")
 
 
 def test_week_text_with_no_games():
-    assert bb.week_text([_school("SWIC")]).endswith("in the next 7 days:\nNone.")
+    assert bb.week_text([_school("SWIC")], []).endswith("in the next 7 days:\nNone.")
 
 
 def test_week_text_adds_the_next_game_for_teams_idle_this_week():
     swic = _school("SWIC", _game(15, "Home", "Lincoln Land", "19:30"), _game(31, "Home", "Kaskaskia", "15:00"))
     mck = _school("McKendree", _game(28, "Home", "Drury", "19:00"), _game(30, "Home", "Quincy", "19:00"))
-    assert bb.week_text([swic, mck]) == (
+    assert bb.week_text([swic, mck], []) == (
         "Today is Thursday, January 15, 2026. Local basketball games in the next 7 days:\n"
         "Thu Jan 15: SWIC hosts Lincoln Land at 7:30 PM.\n"
         "Next home or nearby game for teams with none in the next 7 days (a team can also appear above as a visitor):\n"
@@ -453,6 +453,7 @@ def test_arena_games_any_teams_but_not_tracked_home_games():
         _event("3", "1947", "Dayton", "Saint Louis", neutral=False, home_id="139"),
         _event("4", "1839", "Drake", "Bradley", status="STATUS_POSTPONED"),
         {"id": "5", "date": "2026-01-19T00:30Z", "competitions": None},
+        _event("6", "1839", "Drake", None),
     ]}
     (s,) = bb.parse_arena_games(data, ARENAS, {"139"})
     g = s.schedule[0]
@@ -482,8 +483,13 @@ def test_stale_team_schedule_yields_to_the_scoreboard():
 
 def test_week_text_names_only_the_next_arena_game():
     events = [_event(str(i), "1839", f"Team{i}", "Drake", when=f"2026-03-0{i}T18:00Z") for i in (5, 6, 7)]
-    text = bb.week_text(bb.parse_arena_games({"events": events}, ARENAS, set()))
-    assert "Team5 plays Drake" in text and "Team6" not in text
+    arena = bb.parse_arena_games({"events": events}, ARENAS, set())
+    # Named even when the visitor is a tracked team that also plays this week.
+    team5 = _school("Team5", _game(16, "Home", "Iowa"), bb.Game(
+        date=datetime(2026, 3, 5), home_away="Neutral", opponent="Drake", game_url=arena[0].schedule[0].game_url))
+    for schools in ([], [team5]):
+        text = bb.week_text(schools, arena)
+        assert text.count("Team5 plays Drake") == 1 and "Team6" not in text
 
 
 def test_menu_state_counts_an_arena_game_after_the_season():

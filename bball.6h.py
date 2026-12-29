@@ -1198,7 +1198,9 @@ def parse_arena_games(data: dict, arenas: list[dict], tracked_ids: set[str]) -> 
 
     def label(c: dict) -> str:
         rank = (c.get("curatedRank") or {}).get("current") or 99   # 99 = unranked
-        name = c["team"].get("shortDisplayName") or c["team"].get("displayName", "?")
+        name = c["team"].get("shortDisplayName") or c["team"].get("displayName")
+        if not name:
+            raise ValueError("team without a name")
         return f"#{rank} {name}" if rank <= 25 else name
 
     out: list[School] = []
@@ -1269,10 +1271,11 @@ async def process_arenas(session: aiohttp.ClientSession, cfg: dict, rescan: bool
         return []
     tracked_ids = {str(c["espn_id"]) for c in cfg["colleges"]}
     # Cached tipoffs are in this Mac's zone, so a trip to another zone has to rescan.
-    settings = [arenas, sorted(tracked_ids), datetime.now().astimezone().tzname()]
+    settings = [arenas, sorted(tracked_ids), f"{datetime.now().astimezone():%Z%z}"]
     cached, scanned = load_arena_cache(settings)
-    scan = rescan or scanned.date() != today()
-    days = [f"{today() + timedelta(days=i):%Y%m%d}" for i in range(ARENA_SCAN_DAYS)]
+    now = now_local()   # one clock reading, so a scan that crosses midnight is stamped with its own day
+    scan = rescan or scanned.date() != now.date()
+    days = [f"{now + timedelta(days=i):%Y%m%d}" for i in range(ARENA_SCAN_DAYS)]
     by_day = {d: cached.get(d, []) for d in days}
     errors: list[str] = []
     # Waiting for a free connection counts against a request's timeout, so queue here instead.
@@ -1289,7 +1292,7 @@ async def process_arenas(session: aiohttp.ClientSession, cfg: dict, rescan: bool
             by_day[d] = parse_arena_games(data, arenas, tracked_ids)
 
     await asyncio.gather(*(read_day(d) for d in (days if scan else days[:1])))
-    save_arena_cache(by_day, settings, now_local() if scan and not errors else scanned)
+    save_arena_cache(by_day, settings, now if scan and not errors else scanned)
     games = list({s.key: s for found in by_day.values() for s in found}.values())
     if errors:
         games.append(School(key="arenas", url="", name="St. Louis arenas",
@@ -1574,28 +1577,28 @@ def today_text(schools: list[School]) -> str:
     return " ".join(parts)
 
 
-def week_text(schools: list[School], days: int = 7) -> str:
+def week_text(schools: list[School], arena: list[School], days: int = 7) -> str:
     """The next `days` days of NEXT UP games, one dated sentence per line (--week). It is
     context for a language model, not for reading aloud, so it opens with today's date:
     the model needs it to resolve 'tonight' or 'Saturday'. Teams with nothing in that
-    window get their next game after it, so 'when does SWIC play next?' has an answer. The
-    arena games count as one team there, or a tournament would list every game."""
+    window get their next game after it, so 'when does SWIC play next?' has an answer.
+    Of the later arena games only the next is named, or a tournament would list them all."""
+    schools = with_arena_games(schools, arena)
     t = today()
     lines = [f"Today is {t:%A, %B %-d, %Y}. Local basketball games in the next {days} days:"]
     upcoming = upcoming_listed(schools)
     games = [(s, g) for s, g in upcoming if (g.date.date() - t).days < days]
     lines += [f"{g.date:%a %b %-d}: {spoken_game(s, g)}." for s, g in games] or ["None."]
-    def team(s: School) -> str:
-        return "arena" if s.key.startswith("arena:") else s.key
-
-    this_week = {team(s) for s, _ in games}
     later: dict[str, tuple[School, Game]] = {}
     for s, g in upcoming:
-        if team(s) not in this_week:
-            later.setdefault(team(s), (s, g))
+        if not s.key.startswith("arena:") and s.key not in later and all(s is not shown for shown, _ in games):
+            later[s.key] = (s, g)
+    for s, g in upcoming_listed(arena)[:1]:
+        if (g.date.date() - t).days >= days and espn_event_id(g) not in {espn_event_id(x) for _, x in later.values()}:
+            later[s.key] = (s, g)
     if later:
         lines.append(f"Next home or nearby game for teams with none in the next {days} days (a team can also appear above as a visitor):")
-        lines += [f"{g.date:%a %b %-d}: {spoken_game(s, g)}." for s, g in later.values()]
+        lines += [f"{g.date:%a %b %-d}: {spoken_game(s, g)}." for s, g in sorted(later.values(), key=lambda sg: sg[1].date)]
     stale = [s.name or s.key for s in schools if s.fetch_error]
     if stale:
         lines.append(f"Could not refresh, so these may be out of date or missing: {', '.join(stale)}.")
@@ -1668,7 +1671,7 @@ async def gather_all(cfg: dict, rescan_arenas: bool = False) -> tuple[dict[str, 
         if cc_cfg.get("vincennes", True):
             cc_tasks.append(process_vincennes(session))
         small_tasks = [process_small_college(session, e, cfg) for e in small_cfg]
-        hs, d1, cc, small, (net, net_note), (njcaa, njcaa_note), (records, d1_teams, rec_note), arena = await asyncio.gather(
+        hs, d1, cc, small, (net, net_note), (njcaa, njcaa_note), (records, d1_teams, rec_note) = await asyncio.gather(
             asyncio.gather(*hs_tasks, return_exceptions=True),
             asyncio.gather(*d1_tasks, return_exceptions=True),
             asyncio.gather(*cc_tasks, return_exceptions=True),
@@ -1676,8 +1679,9 @@ async def gather_all(cfg: dict, rescan_arenas: bool = False) -> tuple[dict[str, 
             fetch_net_rankings(session),
             fetch_njcaa_rankings(session),
             fetch_region24(session),
-            process_arenas(session, cfg, rescan_arenas),   # last, so the teams' ESPN requests go first
         )
+        # Not in the gather above: the teams' ESPN requests would hold the connections it needs.
+        arena = await process_arenas(session, cfg, rescan_arenas)
 
         def ok(results, keys):
             out = []
@@ -1782,7 +1786,7 @@ async def run_today() -> None:
 
 async def run_week() -> None:
     sections, _ = await gather_cached(load_config())
-    print(week_text(with_arena_games(local_schools(sections), sections["arena"])))
+    print(week_text(local_schools(sections), sections["arena"]))
 
 
 async def run_check() -> int:
