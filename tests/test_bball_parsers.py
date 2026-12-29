@@ -512,6 +512,14 @@ def test_week_text_names_only_the_next_arena_game():
         assert text.count("Team5 plays Drake") == 1 and "Team6" not in text
 
 
+def test_no_big_games_note_only_after_a_clean_empty_scan():
+    arena = bb.parse_arena_games({"events": [_event("1", "1839", "Kansas", "Missouri")]}, ARENAS, set())
+    failed = bb.School(key="arenas", url="", fetch_error="scan incomplete (Timeout)")
+    assert bb.no_big_games_note([], bb.DEFAULT_CONFIG) == ["No big games in St. Louis through Mar 15"]
+    assert not any(bb.no_big_games_note(a, bb.DEFAULT_CONFIG) for a in (arena, [failed]))
+    assert bb.no_big_games_note([], {"arenas": []}) == []
+
+
 def test_menu_state_counts_an_arena_game_after_the_season():
     arena = bb.parse_arena_games({"events": [_event("1", "1839", "Kansas", "Missouri")]}, ARENAS, set())
     assert bb.menu_state([], []) == ("over", None) and bb.menu_state([], arena) == ("in", None)

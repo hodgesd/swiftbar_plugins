@@ -1450,6 +1450,14 @@ def print_big_games(arena: list[School]) -> None:
     print_game_rows("BIG GAMES IN ST. LOUIS", upcoming_listed(arena))
 
 
+def no_big_games_note(arena: list[School], cfg: dict) -> list[str]:
+    """A footer line in place of the hidden BIG GAMES section, so an empty scan does not look
+    like a broken one. Left out when the scan failed, because the footer then says that."""
+    if not cfg.get("arenas") or upcoming_listed(arena) or any(s.fetch_error for s in arena):
+        return []
+    return [f"No big games in St. Louis through {today() + timedelta(days=ARENA_SCAN_DAYS - 1):%b %-d}"]
+
+
 def print_next_up(schools: list[School], count: int, arena: list[School]) -> None:
     """The next `count` games, leaving out those already shown in BIG GAMES IN ST. LOUIS."""
     shown = {a.key.removeprefix("arena:") for a in arena}
@@ -1715,7 +1723,7 @@ async def run_menu() -> None:
     print_rivals(sections["rivals"], state, cfg)
     problems = [f"⚠️ {s.name or s.key}: {s.fetch_error}" for s in all_schools if s.fetch_error]
     has_upcoming = any(g.date.date() >= today() for s in local + sections["arena"] for g in listed_games(s))
-    print_footer(problems + notes, calendar_hint=has_upcoming)
+    print_footer(problems + notes + no_big_games_note(sections["arena"], cfg), calendar_hint=has_upcoming)
 
 
 async def run_today() -> None:
