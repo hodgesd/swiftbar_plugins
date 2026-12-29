@@ -21,15 +21,16 @@ def block(title: str, links: list) -> str:
     return f'<section class="block"><div class="block-title-inner"><h3>{title}</h3></div>{cards}</section>'
 
 
-def test_sports_and_business_get_two_rows_beyond_the_limit() -> None:
+def test_sports_opinion_and_business_get_two_rows_beyond_the_limit() -> None:
     html = (block("TheLatest", [f"/news/{i}" for i in range(25)])
             + block("Sports", ["/news/0", "/sports/a", "/sports/b", "/sports/c"])
             + block("Shopping", ["/shopping/a"])
-            + block("Opinion", ["/opinion/a"])
+            + block("Opinion", ["/opinion/a", "/opinion/b", "/opinion/c"])
             + block("Business", ["/biz/a", "/biz/b", "/biz/c"]))
     shown = [(a.category, a.link.removeprefix(dn.STLTODAY_URL)) for a in dn.parse_stltoday(html)]
     assert shown == [("New", f"/news/{i}") for i in range(18)] + [
-        ("Sports", "/sports/a"), ("Sports", "/sports/b"), ("Biz", "/biz/a"), ("Biz", "/biz/b")]
+        ("Sports", "/sports/a"), ("Sports", "/sports/b"),
+        ("OpEd", "/opinion/a"), ("OpEd", "/opinion/b"), ("Biz", "/biz/a"), ("Biz", "/biz/b")]
 
 
 @pytest.mark.parametrize(("headline", "path", "unwanted"), [

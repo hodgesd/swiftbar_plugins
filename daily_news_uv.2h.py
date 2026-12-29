@@ -958,7 +958,7 @@ TRIM_LENGTH = 100  # Character limit for headlines
 # (Top, Picks, New, Editor's Pick), plus up to STL_SECTION_LIMITS from the sections listed
 # there, which don't count toward the 18.
 STL_MAX_HEADLINES = 18
-STL_SECTION_LIMITS = {"Sports": 2, "Business": 2}
+STL_SECTION_LIMITS = {"Sports": 2, "Opinion": 2, "Business": 2}
 
 STL_EXCLUDED_CATEGORIES = {
     "LatestVideo",
@@ -973,10 +973,10 @@ STL_EXCLUDED_CATEGORIES = {
     "Shopping",
     "Life & Entertainment",
     "Community News",
-    "Opinion",
 }
 
 STL_CATEGORY_ABBREVIATIONS = {
+    'Opinion': 'OpEd',
     'Business': 'Biz',
     'RecommendedFor You': 'Picks',
     'Uncategorized': 'Top',
