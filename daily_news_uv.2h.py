@@ -10,7 +10,7 @@
 # ///
 
 # <swiftbar.title>Combined Tech News</swiftbar.title>
-# <swiftbar.version>v3.11</swiftbar.version>
+# <swiftbar.version>v3.12</swiftbar.version>
 # <swiftbar.author>Derrick Hodges</swiftbar.author>
 # <swiftbar.author.github>hodgesd</swiftbar.author.github>
 # <swiftbar.desc>Combines STLToday, STL PR, BND, Techmeme, Lobste.rs, Hacker News, and the Illinois, Local & Agentic AI, Homelab/NixOS, NBA, Local Hoops, EV/Solar, Fitness 50+ and Business Aviation topics in one dropdown</swiftbar.desc>
@@ -988,11 +988,15 @@ STL_CATEGORY_ABBREVIATIONS = {
 # each item's click-tracking link carries the bnd.com URL in its `url` param (Google News'
 # feed only has opaque redirect ids). The query stops at /news/local because the whole site
 # is mostly wire copy.
+# Bing ranks by relevance unless told to sort by date, which filled most of its dozen items
+# with stories past the age limit. It sometimes answers a sorted query with nothing, so the
+# unsorted one is the fallback.
 # Rows open the Apple News copy of the article (an Apple News+ subscription covers the
 # paywall), found in Apple's public web-URL -> article index; a story News doesn't carry
 # opens on bnd.com.
 BND_MAX_AGE_DAYS = 7
 BND_FEED = "https://www.bing.com/news/search?q=site%3Abnd.com%2Fnews%2Flocal&format=rss"
+BND_FEED_BY_DATE = BND_FEED + "&count=50&qft=sortbydate%3d%221%22"
 BND_TITLE_SUFFIX = " - Belleville News-Democrat"
 
 # AIN and Business Jet Traveler have no working feed of their own; their topic rows read
@@ -1157,18 +1161,19 @@ def format_stl_headline(article: Article) -> str:
 def parse_bnd_entries(entries, cutoff: float) -> list:
     """(title, bnd.com URL) pairs from the Bing News feed, newest first.
 
-    Section pages, if the index returns any, are titled "Section | Belleville News-Democrat";
-    a story headline never carries the pipe.
+    The index also returns section pages (/news/local/); only a story's URL has "/article".
     """
     stories = []
     for entry in entries:
         title = entry.get('title', '').removesuffix(BND_TITLE_SUFFIX).strip()
         published = entry.get('published_parsed')
         when = calendar.timegm(published) if published else 0
-        if not title or '|' in title or when < cutoff:
+        if not title or when < cutoff:
             continue
         link = entry.get('link', '')
         link = parse_qs(urlsplit(link).query).get('url', [link])[0]
+        if '/article' not in link:
+            continue
         stories.append((when, title, link))
     stories.sort(reverse=True)
     return [(title, link) for _, title, link in stories[:MAX_HEADLINES]]
@@ -1649,7 +1654,9 @@ async def fetch_bnd(buffer=None):
     buffer.write(section_header("BND", BND_URL, "building.columns", "#1976D2,#1976D2"))
 
     try:
-        feed = await asyncio.to_thread(feedparser.parse, BND_FEED)
+        feed = await asyncio.to_thread(feedparser.parse, BND_FEED_BY_DATE)
+        if not feed.entries:
+            feed = await asyncio.to_thread(feedparser.parse, BND_FEED)
         if not feed.entries:
             raise RuntimeError(feed.get('bozo_exception') or 'feed returned no entries')
         stories = parse_bnd_entries(feed.entries, time.time() - BND_MAX_AGE_DAYS * 86400)

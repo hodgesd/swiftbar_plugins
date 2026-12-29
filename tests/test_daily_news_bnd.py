@@ -3,8 +3,10 @@
 Run:  uv run --with pytest --with aiohttp --with beautifulsoup4 --with feedparser \
         --with requests pytest tests/test_daily_news_bnd.py
 """
+import asyncio
 import importlib.util
 import time
+from io import StringIO
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -35,9 +37,20 @@ def test_feed_link_unwraps_to_the_bnd_url() -> None:
             "&url=https%3a%2f%2fwww.bnd.com%2fnews%2flocal%2fcrime%2farticle318522397.html"
             "&c=161&mkt=en-us")
     entries = [{"title": "Three in custody", "link": link, "published_parsed": time.gmtime()},
-               {"title": "Crime | Belleville News-Democrat", "link": link,
+               {"title": "Metro-East News", "link": "https://www.bnd.com/news/local/",
                 "published_parsed": time.gmtime()}]
     assert dn.parse_bnd_entries(entries, time.time() - 86400) == [("Three in custody", ARTICLE)]
+
+
+def test_empty_sorted_feed_falls_back_to_the_unsorted_one(monkeypatch) -> None:
+    story = {"title": "Three in custody", "link": ARTICLE, "published_parsed": time.gmtime()}
+    feeds = {dn.BND_FEED_BY_DATE: [], dn.BND_FEED: [story]}
+    monkeypatch.setattr(dn.feedparser, "parse",
+                        lambda url: dn.feedparser.FeedParserDict(entries=feeds[url]))
+    monkeypatch.setattr(dn, "apple_news_links", lambda urls: {})
+    out = StringIO()
+    asyncio.run(dn.fetch_bnd(out))
+    assert "Three in custody" in out.getvalue()
 
 
 def test_bucket_lookup_finds_the_article_id() -> None:
