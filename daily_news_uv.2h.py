@@ -10,7 +10,7 @@
 # ///
 
 # <swiftbar.title>Combined Tech News</swiftbar.title>
-# <swiftbar.version>v3.10</swiftbar.version>
+# <swiftbar.version>v3.11</swiftbar.version>
 # <swiftbar.author>Derrick Hodges</swiftbar.author>
 # <swiftbar.author.github>hodgesd</swiftbar.author.github>
 # <swiftbar.desc>Combines STLToday, STL PR, BND, Techmeme, Lobste.rs, Hacker News, and the Illinois, Local & Agentic AI, Homelab/NixOS, NBA, Local Hoops, EV/Solar, Fitness 50+ and Business Aviation topics in one dropdown</swiftbar.desc>
@@ -43,11 +43,18 @@ def shift_held() -> bool:
     return bool(cg.CGEventSourceFlagsState(0) & 0x20000)  # combined session, shift mask
 
 
+def wants_readable(url: str, article_url: str, shift: bool) -> bool:
+    """Whether a click on a 􀎡 row asks for the readable copy rather than `url`: a plain click
+    does on a row for the article itself, a ⇧-click on a row for its discussion page."""
+    return (url == article_url) != shift
+
+
 # A click on a 􀎡 row runs `--open <url> <article>` (see "Paywalled headlines" below). This
 # sits above the third-party imports because they take longer than a quick ⇧-click holds the
-# key (0.18s against 0.04s on the mini), and so an ordinary click stays quick. With ⇧ down
-# it falls through to the bottom of the file.
-if __name__ == "__main__" and sys.argv[1:2] == ["--open"] and not shift_held():
+# key (0.18s against 0.04s on the mini), and so opening `url` itself stays quick. A click
+# that wants the readable copy falls through to the bottom of the file.
+if (__name__ == "__main__" and sys.argv[1:2] == ["--open"]
+        and not wants_readable(sys.argv[2], sys.argv[3], shift_held())):
     sys.exit(subprocess.run(["/usr/bin/open", sys.argv[2]], check=False).returncode)
 
 import aiohttp
@@ -176,12 +183,13 @@ def podcast_line(label: str, url: Optional[str]) -> str:
 
 
 # ── Paywalled headlines ──────────────────────────────────────────────────────────────────
-# A headline whose article is on one of these sites ends in a lock (􀎡). A click opens it as
-# usual; ⇧-click opens a copy to read instead: Apple News when it carries the story (the
-# News+ subscription covers many), else archive.today's newest snapshot, which may ask for a
-# CAPTCHA or have no copy. SwiftBar can only swap a row for ⌥, so the row can't change while
-# ⇧ is held; the click runs this file, which checks the key, so keep ⇧ down until the page
-# opens (let go sooner and the original may open). Add a site here to lock it.
+# A headline whose article is on one of these sites ends in a lock (􀎡). A click opens a copy
+# to read: Apple News when it carries the story (the News+ subscription covers many), else
+# archive.today's newest snapshot, which may ask for a CAPTCHA or have no copy. ⇧-click opens
+# the original. On a row that opens a discussion page (Hacker News, Lobste.rs) it is the other
+# way round: a click opens the discussion, ⇧-click the readable article. SwiftBar can only
+# swap a row for ⌥, so the row can't change while ⇧ is held; the click runs this file, which
+# checks the key, so keep ⇧ down until the page opens. Add a site here to lock it.
 PAYWALLED_SITES = ("stltoday.com", "nytimes.com", "wsj.com", "ft.com", "bloomberg.com",
                    "washingtonpost.com", "theinformation.com", "reuters.com")
 # Query params that mark a subscriber's gift link (Techmeme often uses them): the article
@@ -213,7 +221,7 @@ def headline_row(label: str, url: str, article_url: Optional[str], params: str =
 
 
 def open_readable(url: str) -> int:
-    """⇧-click: open a readable copy of the paywalled article at `url`."""
+    """Open a readable copy of the paywalled article at `url`."""
     page = url.split("#")[0].split("?")[0]  # both indexes file articles without the query
     article_id = lookup_apple_news_ids([page]).get(page)
     target = f"https://apple.news/{article_id}" if article_id else ARCHIVE_NEWEST + page
@@ -946,7 +954,12 @@ MAX_HEADLINES = 15
 MAX_TOPIC_HEADLINES = 8  # Smaller cap for the topic-interest sections
 TRIM_LENGTH = 100  # Character limit for headlines
 
-# STLToday configuration
+# STLToday configuration. The section shows the homepage's first STL_MAX_HEADLINES stories
+# (Top, Picks, New, Editor's Pick), plus up to STL_SECTION_LIMITS from the sections listed
+# there, which don't count toward the 18.
+STL_MAX_HEADLINES = 18
+STL_SECTION_LIMITS = {"Sports": 2, "Business": 2}
+
 STL_EXCLUDED_CATEGORIES = {
     "LatestVideo",
     "Partner",
@@ -957,12 +970,14 @@ STL_EXCLUDED_CATEGORIES = {
     "Local Businesses",
     "Nation & World",
     "Winning STL",
+    "Shopping",
+    "Life & Entertainment",
+    "Community News",
+    "Opinion",
 }
 
 STL_CATEGORY_ABBREVIATIONS = {
-    'Opinion': 'OpEd',
     'Business': 'Biz',
-    'Life & Entertainment': 'Life',
     'RecommendedFor You': 'Picks',
     'Uncategorized': 'Top',
     'TheLatest': 'New',
@@ -995,7 +1010,7 @@ def google_news_feed(query: str, days: int) -> str:
 # uses: SHA-256 of the article URL, truncated, picks one of a few thousand protobuf buckets
 # (~0.5 MB each) listing hash -> article id. A URL's article id never changes, so hits are
 # cached and only new stories (and ones News doesn't have yet) cost a bucket download.
-# A ⇧-click on a paywalled headline looks its article up here too, uncached (open_readable).
+# A click for a paywalled headline's readable copy looks its article up here too, uncached (open_readable).
 APPLE_NEWS_INDEX = "https://news-assets.apple.com/owl-bucket-groups/"
 APPLE_NEWS_IDS_FILE = os.path.expanduser("~/.cache/swiftbar-plugins/bnd_apple_news.json")
 
@@ -1540,6 +1555,59 @@ async def fetch_lobsters(buffer=None):
                                      article_url=url, ai_summary=ai.get(lobsters_id(comments_url))))
 
 
+def is_unwanted_stl_story(headline: str, link: str) -> bool:
+    """Blues hockey, photo galleries, wire copy, and the daily "front page 100 years ago"
+    story."""
+    return ("/collection_" in link
+            # The Nation & World section is excluded, but Picks can carry its stories
+            or "/nation-world/" in link
+            or "/nhl/blues/" in link
+            # Columnists' Blues stories sit outside /nhl/blues/; only under /sports/, so
+            # that blues music still shows
+            or ("/sports/" in link and re.search(r"\bBlues\b", headline) is not None)
+            or re.match(r"See the .+ front page", headline) is not None)
+
+
+def parse_stltoday(html: str) -> list:
+    """The homepage's stories in page order, under the limits and exclusions above."""
+    articles = []
+    counts = {}  # stories taken per STL_SECTION_LIMITS section; None counts all the others
+    for block in BeautifulSoup(html, 'html.parser').select('section.block'):
+        category_elem = block.select_one('div.block-title-inner h3')
+        section = category_elem.get_text(strip=True) if category_elem else 'Uncategorized'
+        if section in STL_EXCLUDED_CATEGORIES:
+            continue
+
+        category = STL_CATEGORY_ABBREVIATIONS.get(section, section)
+        group = section if section in STL_SECTION_LIMITS else None
+        limit = STL_SECTION_LIMITS.get(section, STL_MAX_HEADLINES)
+
+        for article_elem in block.select('article'):
+            if counts.get(group, 0) >= limit:
+                break
+            title_elem = article_elem.select_one('.card-headline a, .tnt-headline a, .tnt-asset-link')
+            if not title_elem or not title_elem.get('href'):
+                continue
+
+            summary_elem = article_elem.select_one('div.card-lead p')
+            article = Article(
+                headline=title_elem.get('aria-label') or title_elem.get_text(strip=True),
+                link=title_elem['href'],
+                summary=summary_elem.get_text(strip=True) if summary_elem else "No summary",
+                category=category
+            ).with_full_link(STLTODAY_URL)
+
+            # The Picks block repeats Top stories without their summaries; the first block a
+            # story appears in keeps it
+            if (is_unwanted_stl_story(article.headline, article.link)
+                    or any(a.link == article.link for a in articles)):
+                continue
+            articles.append(article)
+            counts[group] = counts.get(group, 0) + 1
+
+    return articles
+
+
 async def fetch_stltoday(buffer=None):
     if buffer is None:
         buffer = StringIO()
@@ -1551,55 +1619,7 @@ async def fetch_stltoday(buffer=None):
             session = setup_sync_session()
             response = session.get(STLTODAY_URL, timeout=20)
             response.raise_for_status()
-            soup = BeautifulSoup(response.text, 'html.parser')
-            articles = []
-
-            blocks = soup.select('section.block')
-            for block in blocks:
-                category_elem = block.select_one('div.block-title-inner h3')
-                category = category_elem.get_text(strip=True) if category_elem else 'Uncategorized'
-
-                if category in STL_EXCLUDED_CATEGORIES:
-                    continue
-
-                # Apply category abbreviation if available
-                category = STL_CATEGORY_ABBREVIATIONS.get(category, category)
-
-                card_grid = block.select('article')
-                for article_elem in card_grid:
-                    try:
-                        title_elem = article_elem.select_one('.card-headline a, .tnt-headline a, .tnt-asset-link')
-                        if not title_elem:
-                            continue
-
-                        headline = title_elem.get('aria-label') if title_elem and title_elem.has_attr('aria-label') else title_elem.get_text(strip=True)
-                        link = title_elem['href'] if title_elem else ''
-                        summary_elem = article_elem.select_one('div.card-lead p')
-                        summary = summary_elem.get_text(strip=True) if summary_elem else "No summary"
-
-                        article = Article(
-                            headline=headline,
-                            link=link,
-                            summary=summary,
-                            category=category
-                        ).with_full_link(STLTODAY_URL)
-
-                        # The Picks block repeats Top stories without their summaries;
-                        # the first block a story appears in keeps it
-                        if any(a.link == article.link for a in articles):
-                            continue
-                        articles.append(article)
-
-                        if len(articles) >= MAX_HEADLINES:
-                            break
-
-                    except Exception:
-                        continue
-
-                if len(articles) >= MAX_HEADLINES:
-                    break
-
-            return articles[:MAX_HEADLINES]
+            return parse_stltoday(response.text)
 
         except Exception as e:
             return [f"Error fetching STLToday: {e}"]
@@ -2127,7 +2147,7 @@ def parse_cli(argv):
 
 if __name__ == "__main__":
     cli, cli_options = parse_cli(sys.argv[1:])
-    if cli.open:  # ⇧ was down; shift_held() at the top of the file handled the plain click
+    if cli.open:  # wants_readable; the top of the file handled the other clicks
         sys.exit(open_readable(cli.open[1]))
     if cli.podcast:
         sys.exit(send_to_podcast(cli.podcast))
