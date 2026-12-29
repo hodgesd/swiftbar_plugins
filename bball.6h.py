@@ -9,7 +9,7 @@
 # ///
 
 # <swiftbar.title>Local Basketball</swiftbar.title>
-# <swiftbar.version>v4.9</swiftbar.version>
+# <swiftbar.version>v4.10</swiftbar.version>
 # <swiftbar.author>Derrick Hodges</swiftbar.author>
 # <swiftbar.author.github>hodgesd</swiftbar.author.github>
 # <swiftbar.desc>Home games, records and rankings for local high school, JUCO, D1, D2, D3 and NAIA basketball. Teams configurable via ~/.config/swiftbar-plugins/bball.json</swiftbar.desc>
@@ -24,13 +24,14 @@
 Local Basketball — SwiftBar plugin
 
 Sources
-  High schools      MaxPreps schedule + rankings pages (the __NEXT_DATA__ JSON carries the
-                    schedule with home/away/neutral flags; the HTML table is the fallback)
+  High schools      MaxPreps schedule + rankings pages (the JSON embedded in them carries
+                    records, ranks and the schedule with home/away/neutral flags; the HTML
+                    table is the fallback, schedule only)
   Division I        ESPN site API (schedule, record, AP rank) + NCAA NET rankings page
-  SWIC              swic.edu schedule table; record from the NJCAA Region 24 standings
-  Vincennes         govutrailblazers.com schedule; record from Region 24 standings
+  SWIC              swic.edu schedule table; record from the Region 24 feed
   Region 24 rivals  Vincennes plus any other Region 24 Division I team (SWIC's conference) in
-                    the NJCAA DI poll; schedules from the Region 24 site's team pages. Watched
+                    the NJCAA DI poll; games and records from the Region 24 schedule RSS feed
+                    (its web pages answer scripts with a bot challenge). Watched
                     for rank and results only: their games never reach NEXT UP or the title
   D2 / D3 / NAIA    each school's own Sidearm athletics site (schedule page rows and the
                     "Overall" record in its header); ESPN does not carry these teams
@@ -72,6 +73,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import quote, urljoin
+from xml.etree import ElementTree
 from zoneinfo import ZoneInfo
 
 import aiohttp
@@ -140,9 +142,8 @@ USER_AGENT = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.3
               "(KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36")
 
 SWIC_URL = "https://www.swic.edu/students/services/student-life/athletics/mens-basketball/"
-VINCENNES_SCHEDULE_URL = "https://govutrailblazers.com/sports/mbkb/{season}/schedule"
 SIDEARM_SCHEDULE_PATH = "/sports/mens-basketball/schedule/{season}"
-REGION24_STANDINGS_URL = "https://www.njcaaregion24.com/sports/mbkb/{season}/standings"
+REGION24_SCHEDULE_URL = "https://www.njcaaregion24.com/sports/mbkb/{season}/schedule"   # RSS: + "?print=rss"
 NCAA_NET_URL = "https://www.ncaa.com/rankings/basketball-men/d1/ncaa-mens-basketball-net-rankings"
 ESPN_API = "https://site.api.espn.com/apis/site/v2/sports/basketball/mens-college-basketball"
 NJCAA_GRAPHQL_URL = "https://public-graphql-api.ardorsportshub.com/public/graphql"
@@ -152,12 +153,15 @@ NJCAA_GENDER_ID = "1"  # men
 NJCAA_RANKINGS_PAGE = "https://www.njcaa.org/sports/rankings?sport=mbkb"
 
 REGION24_NAMES = {"swic": "Southwestern Illinois College", "vincennes": "Vincennes University"}
-REGION24_D1_HEADING = "Division I"   # the standings table for SWIC's conference
-MAX_SEASON_GAMES = 40               # a JUCO season is ~35 games; more means a double-counted column
+# SWIC's conference. The feed also carries Division II teams, unlabeled.
+REGION24_D1_TEAMS = (
+    "John A. Logan College", "Kaskaskia College", "Lake Land College", "Lincoln Trail College",
+    "Olney Central College", "Shawnee Community College", "Southwestern Illinois College",
+    "Vincennes University", "Wabash Valley College",
+)
 # Sites publish venue-local times; everything is converted to this Mac's time zone.
 EASTERN = ZoneInfo("America/New_York")
 CENTRAL = ZoneInfo("America/Chicago")          # MaxPreps (IL/MO schools) and SWIC
-VINCENNES_TZ = ZoneInfo("America/Indiana/Vincennes")
 # Sidearm schools tag a tipoff that is not in their own zone: "12 p.m. ET", "2 p.m. MDT".
 TZ_TAGS = {"E": EASTERN, "C": CENTRAL, "M": ZoneInfo("America/Denver"), "P": ZoneInfo("America/Los_Angeles")}
 
@@ -377,8 +381,9 @@ def apply_cache(school: School, cached: dict[str, School]) -> School:
 # --- FETCH ---------------------------------------------------------------------------
 
 async def fetch(session: aiohttp.ClientSession, url: str, *, json_body: Optional[dict] = None,
-                want_json: bool = False) -> tuple[Any, Optional[str]]:
-    """GET (or POST json_body) with one retry. Returns (text_or_json, error)."""
+                want_json: bool = False, encoding: Optional[str] = None) -> tuple[Any, Optional[str]]:
+    """GET (or POST json_body) with one retry. Returns (text_or_json, error).
+    `encoding` is for a source whose HTTP header does not name its charset."""
     headers = {"User-Agent": USER_AGENT}
     if json_body is not None:
         headers["Content-Type"] = "application/json"
@@ -392,7 +397,7 @@ async def fetch(session: aiohttp.ClientSession, url: str, *, json_body: Optional
                 if response.status == 200:
                     if want_json:
                         return await response.json(content_type=None), None
-                    return await response.text(), None
+                    return await response.text(encoding=encoding), None
                 error = f"HTTP {response.status}"
                 backoff = 2.0 if response.status == 429 else 0.5 * (attempt + 1)
         except asyncio.TimeoutError:
@@ -413,13 +418,26 @@ def soup_of(html: str) -> BeautifulSoup:
 # --- MAXPREPS (high schools) ---------------------------------------------------------
 
 def _next_data(soup: BeautifulSoup) -> dict:
+    """The page's own data: {"teamContext": ..., "contests": ...}, or {} if there is none.
+    Since December 2026 MaxPreps streams it in self.__next_f.push([1, "..."]) scripts, where
+    each key's value appears once and later mentions are "$..." references to it."""
     script = soup.find("script", id="__NEXT_DATA__")
-    if not script or not script.string:
-        return {}
+    if script and script.string:
+        try:
+            return json.loads(script.string).get("props", {}).get("pageProps", {}) or {}
+        except ValueError:
+            return {}
+    decoder = json.JSONDecoder()
+    out: dict = {}
     try:
-        return json.loads(script.string).get("props", {}).get("pageProps", {}) or {}
-    except ValueError:
+        stream = "".join(json.loads(m.group(1))[1] for s in soup.find_all("script")
+                         if (m := re.fullmatch(r"self\.__next_f\.push\((\[1,.*\])\);?", (s.string or "").strip(), re.S)))
+        for key in ("teamContext", "contests"):
+            for m in re.finditer(rf'"{key}":(?=[\[{{])', stream):
+                out.setdefault(key, decoder.raw_decode(stream, m.end())[0])
+    except (ValueError, IndexError, TypeError):
         return {}
+    return out
 
 
 def _maxpreps_contests_to_games(contests: list, my_team_id: str, schedule_url: str,
@@ -462,7 +480,7 @@ def _maxpreps_contests_to_games(contests: list, my_team_id: str, schedule_url: s
         games.append(Game(
             date=datetime.combine(dt.date(), datetime.min.time()),
             home_away=ha,
-            opponent=str(opp[14]),
+            opponent=opp[14] or "TBA",
             tipoff_time=at_time(dt.date(), dt) if dt.time() != datetime.min.time() else None,
             game_url=ct[18] or schedule_url,
             result=result,
@@ -515,6 +533,8 @@ def parse_maxpreps_schedule(html: str, schedule_url: str, local_cities: list[str
     school = School(key=schedule_url, url=schedule_url)
     soup = soup_of(html)
     props = _next_data(soup)
+    if not props:
+        school.warning = "no page data (layout changed?), so no record or rank; used the HTML table"
     team_ctx = props.get("teamContext") or {}
     data = team_ctx.get("data") or {}
 
@@ -536,7 +556,9 @@ def parse_maxpreps_schedule(html: str, schedule_url: str, local_cities: list[str
     games: list[Game] = []
     if isinstance(contests, list) and contests and data.get("teamId"):
         try:
-            games = _maxpreps_contests_to_games(contests, data["teamId"], schedule_url, local_cities)
+            # A tournament named for the school ("Vashon Shootout") is at the school.
+            own = [data["schoolName"]] if data.get("schoolName") else []
+            games = _maxpreps_contests_to_games(contests, data["teamId"], schedule_url, local_cities + own)
             school.rows_seen = len(contests)
         except ValueError as e:
             school.warning = f"contests JSON shape changed ({e}); used the HTML table"
@@ -826,50 +848,80 @@ async def fetch_njcaa_rankings(session: aiohttp.ClientSession) -> tuple[dict[str
     return ranks, (None if ranks else "NJCAA: no DI poll yet")
 
 
-# --- REGION 24 STANDINGS (JUCO records) ----------------------------------------------
+# --- REGION 24 (SWIC's record, and the rivals) ---------------------------------------
 
-def parse_region24_standings(html: str) -> dict[str, str]:
-    """{team name: season record} from the Region 24 standings table.
-
-    Rows are: <th>Team</th> then GP/Record/Win% twice ("Region", "Overall"). "Region" is
-    conference games only (0-0 until region play starts in December), so the "Overall"
-    record is used. The 2025-26 page counted games twice in "Overall" (61 GP for SWIC,
-    whose game log had 35), so an Overall GP above MAX_SEASON_GAMES falls back to Region.
-    """
-    out: dict[str, str] = {}
-    for tr in soup_of(html).select("table tr"):
-        cells = [c.get_text(" ", strip=True) for c in tr.find_all(["th", "td"])]
-        if len(cells) < 7 or not cells[0] or not re.fullmatch(r"\d+-\d+", cells[2]):
+def parse_region24_feed(xml: str) -> dict[str, list[Game]]:
+    """{team: its games} from the PrestoSports schedule RSS feed, which lists each game once:
+    "Away vs. Home" before tipoff, "Away 82, Home 91 Final" (or "Final - OT") after. A neutral
+    game reads the same, but its <ps:opponent> starts with "vs." instead of "at"."""
+    out: dict[str, list[Game]] = {}
+    for item in ElementTree.fromstring(xml).iter("item"):
+        title = (item.findtext("title") or "").strip()
+        opponent = item.findtext("{http://www.prestosports.com/rss/schedule}opponent") or ""
+        described = re.search(r" on (\w{3} \d{1,2}, \d{4})( at \d)?", item.findtext("description") or "")
+        if "Jamboree" in title or not described:
             continue
-        overall_gp, overall = cells[4], cells[5]
-        ok = overall_gp.isdigit() and int(overall_gp) <= MAX_SEASON_GAMES and re.fullmatch(r"\d+-\d+", overall)
-        out.setdefault(cells[0], overall if ok else cells[2])
+        scored = re.fullmatch(r"(.+?) (\d+), (.+?) (\d+) (.+)", title)
+        if scored:
+            away, away_pts, home, home_pts = scored[1], int(scored[2]), scored[3], int(scored[4])
+        else:
+            away, _, home = title.partition(" vs. ")
+        if not home:
+            continue
+        try:
+            day, tipoff = datetime.strptime(described[1], "%b %d, %Y"), None
+            if described[2]:   # the date in words has no zone; <dc:date> is the same moment in UTC
+                stamp = item.findtext("{http://purl.org/dc/elements/1.1/}date") or ""
+                tipoff = to_local(datetime.fromisoformat(stamp.replace("Z", "+00:00")))
+                day = datetime.combine(tipoff.date(), datetime.min.time())
+        except ValueError:
+            continue
+        final = scored and scored[5].startswith("Final") and away_pts != home_pts
+        neutral = opponent.startswith("vs.")
+        for team, other, site in ((away, home, "Away"), (home, away, "Home")):
+            result = score = None
+            if final:
+                mine, theirs = (away_pts, home_pts) if team == away else (home_pts, away_pts)
+                result, score = "W" if mine > theirs else "L", f"{mine}-{theirs}"
+            out.setdefault(team, []).append(Game(
+                date=day, home_away="Neutral" if neutral else site, opponent=other, tipoff_time=tipoff,
+                game_url=item.findtext("link"), result=result, score=score, local=not neutral))
     return out
 
 
-def parse_region24_d1_teams(html: str, standings_url: str) -> dict[str, str]:
-    """{team name: Region 24 schedule URL} for the Division I table (SWIC's conference)."""
-    soup = soup_of(html)
-    heading = next((h for h in soup.find_all(["h2", "h3", "h4"])
-                    if h.get_text(strip=True) == REGION24_D1_HEADING), None)
-    table = heading.find_next("table") if heading else None
-    out: dict[str, str] = {}
-    for a in (table.select("tr a[href*='teamId=']") if table else []):
-        name = a.get_text(" ", strip=True)
-        if name:
-            out[name] = urljoin(standings_url, a["href"])
-    return out
+def games_record(games: list[Game]) -> Optional[str]:
+    wins, losses = (sum(g.result == r for g in games) for r in "WL")
+    return f"{wins}-{losses}" if wins or losses else None
 
 
 async def fetch_region24(session: aiohttp.ClientSession, slug: Optional[str] = None
-                         ) -> tuple[dict[str, str], dict[str, str], Optional[str]]:
-    """({team: record}, {Division I team: schedule URL}, error)."""
-    url = REGION24_STANDINGS_URL.format(season=slug or season_slug())
-    html, err = await fetch(session, url)
+                         ) -> tuple[dict[str, list[Game]], Optional[str]]:
+    """({team: games}, error) for the whole region, from one request."""
+    url = REGION24_SCHEDULE_URL.format(season=slug or season_slug()) + "?print=rss"
+    xml, err = await fetch(session, url, encoding="iso-8859-1")
     if err:
-        return {}, {}, f"Region 24: {err}"
-    records = parse_region24_standings(html)
-    return records, parse_region24_d1_teams(html, url), (None if records else "Region 24: no standings table")
+        return {}, err
+    try:
+        games = parse_region24_feed(xml)
+    except ElementTree.ParseError:
+        return {}, "not an RSS feed"
+    return games, (None if games else "no games in the feed")
+
+
+def rival_name(team: str) -> str:
+    """'John A. Logan College' -> 'John A. Logan'."""
+    return re.sub(r"\s+(Community College|College|University)$", "", team)
+
+
+def region24_rival(team: str, region: dict[str, list[Game]], err: Optional[str]) -> School:
+    key = next((k for k, name in REGION24_NAMES.items() if name == team), f"r24:{team}")
+    games = sorted(region.get(team, []), key=lambda g: g.date)
+    school = School(key=key, url=REGION24_SCHEDULE_URL.format(season=season_slug()), name=rival_name(team),
+                    schedule=games, rows_seen=len(games), rows_parsed=len(games),
+                    fetch_error=f"schedule: {err}" if err else None)
+    if school.healthy:
+        school.last_successful_update = datetime.now()
+    return school
 
 
 # --- SWIC ----------------------------------------------------------------------------
@@ -937,120 +989,13 @@ async def process_swic(session: aiohttp.ClientSession) -> School:
     return school
 
 
-# --- VINCENNES -----------------------------------------------------------------------
+# --- SIDEARM (Division II, Division III, NAIA) ----------------------------------------
 
 MONTHS = {m: i for i, m in enumerate(
     ["January", "February", "March", "April", "May", "June", "July", "August", "September",
      "October", "November", "December"], 1)}
 MONTHS.update({k[:3]: v for k, v in list(MONTHS.items())})
 MONTHS["Sept"] = 9
-
-
-def parse_vincennes_schedule(html: str, schedule_url: str, key: str = "vincennes", name: str = "Vincennes",
-                             tz: ZoneInfo = VINCENNES_TZ) -> School:
-    """PrestoSports schedule page: govutrailblazers.com and the Region 24 site's team pages.
-    `tz` is the zone the page prints tipoffs in (Vincennes: Eastern, Region 24: Central)."""
-    school = School(key=key, url=schedule_url, name=name)
-    soup = soup_of(html)
-    games: list[Game] = []
-    seen_keys: set[tuple] = set()
-    rows = soup.find_all("div", class_="event-row")
-    rows_seen = 0
-    for row in rows:
-        classes = row.get("class") or []
-        opp_el = row.find(class_="event-opponent-name") or row.find(class_="team-name")
-        opponent = opp_el.get_text(strip=True) if opp_el else ""
-        if not opponent:
-            continue
-        rows_seen += 1
-        if "Jamboree" in opponent or "Do not count" in opponent:
-            continue
-        month_el = row.find_previous(class_="month-heading")
-        month_num = MONTHS.get(month_el.get_text(strip=True)) if month_el else None
-        date_el = row.find(class_="date")
-        dateinfo_el = row.find(class_="event-dateinfo")
-        date_txt = date_el.get_text(strip=True) if date_el else ""
-        dateinfo_txt = dateinfo_el.get_text(" ", strip=True) if dateinfo_el else ""
-        m = re.match(r"^([A-Za-z]+)\.?\s*(\d{1,2})$", date_txt)
-        if not m:
-            continue
-        if m.group(1) in MONTHS:          # "Oct 11" (the next-event card)
-            month_num, day_num = MONTHS[m.group(1)], int(m.group(2))
-        else:                              # "Sun. 11" under a month heading
-            day_num = int(m.group(2))
-        if not month_num:
-            continue
-        try:
-            game_day = date(year_for_month(month_num), month_num, day_num)
-        except ValueError:
-            continue
-        key = (game_day, opponent)
-        if key in seen_keys:
-            continue
-        seen_keys.add(key)
-        ha = "Home" if "home" in classes else ("Neutral" if "neutral" in classes else "Away")
-        result = score = tipoff = None
-        if "Final" in dateinfo_txt:
-            sm = re.search(r"([WL]),\s*(\d+-\d+)", dateinfo_txt)
-            if sm:
-                result, score = sm.group(1), sm.group(2)
-        else:
-            tm = re.search(r"\b((?:[1-9]|1[0-2]):\d{2}\s*[AP]M)\b", dateinfo_txt, re.I)
-            if tm:
-                t = parse_tipoff_time(tm.group(1))
-                if t:  # the page's own zone; convert to ours
-                    tipoff = at_time(game_day, t, tz)
-        games.append(Game(
-            date=datetime.combine(game_day, datetime.min.time()),
-            home_away=ha,
-            opponent=opponent,
-            tipoff_time=tipoff,
-            game_url=schedule_url,
-            result=result,
-            score=score,
-            note="Exhibition" if "exhibition" in classes else None,
-            local=ha != "Neutral",
-        ))
-    school.schedule, school.rows_seen, school.rows_parsed = games, rows_seen, len(games)
-    return school
-
-
-async def process_vincennes(session: aiohttp.ClientSession) -> School:
-    url = VINCENNES_SCHEDULE_URL.format(season=season_slug())
-    html, err = await fetch(session, url)
-    if err:
-        return School(key="vincennes", url=url, name="Vincennes", fetch_error=f"schedule: {err}")
-    try:
-        school = parse_vincennes_schedule(html, url)
-    except Exception as e:
-        return School(key="vincennes", url=url, name="Vincennes", fetch_error=f"parse error: {type(e).__name__}")
-    if school.healthy:
-        school.last_successful_update = datetime.now()
-    return school
-
-
-# --- REGION 24 RIVALS ----------------------------------------------------------------
-
-def rival_name(team: str) -> str:
-    """'John A. Logan College' -> 'John A. Logan'."""
-    return re.sub(r"\s+(Community College|College|University)$", "", team)
-
-
-async def process_region24_team(session: aiohttp.ClientSession, team: str, url: str) -> School:
-    key, name = f"r24:{team}", rival_name(team)
-    html, err = await fetch(session, url)
-    if err:
-        return School(key=key, url=url, name=name, fetch_error=f"schedule: {err}")
-    try:
-        school = parse_vincennes_schedule(html, url, key=key, name=name, tz=CENTRAL)
-    except Exception as e:
-        return School(key=key, url=url, name=name, fetch_error=f"parse error: {type(e).__name__}")
-    if school.healthy:
-        school.last_successful_update = datetime.now()
-    return school
-
-
-# --- SIDEARM (Division II, Division III, NAIA) ----------------------------------------
 
 def sidearm_schedule_url(base: str, slug: Optional[str] = None) -> str:
     return base.rstrip("/") + SIDEARM_SCHEDULE_PATH.format(season=slug or season_slug())
@@ -1665,13 +1610,9 @@ async def gather_all(cfg: dict, rescan_arenas: bool = False) -> tuple[dict[str, 
     async with make_session() as session:
         hs_tasks = [process_high_school(session, hs["url"], cfg) for hs in cfg["high_schools"]]
         d1_tasks = [process_college(session, c["espn_id"], cfg) for c in cfg["colleges"]]
-        cc_tasks = []
-        if cc_cfg.get("swic", True):
-            cc_tasks.append(process_swic(session))
-        if cc_cfg.get("vincennes", True):
-            cc_tasks.append(process_vincennes(session))
+        cc_tasks = [process_swic(session)] if cc_cfg.get("swic", True) else []
         small_tasks = [process_small_college(session, e, cfg) for e in small_cfg]
-        hs, d1, cc, small, (net, net_note), (njcaa, njcaa_note), (records, d1_teams, rec_note) = await asyncio.gather(
+        hs, d1, cc, small, (net, net_note), (njcaa, njcaa_note), (region, region_err) = await asyncio.gather(
             asyncio.gather(*hs_tasks, return_exceptions=True),
             asyncio.gather(*d1_tasks, return_exceptions=True),
             asyncio.gather(*cc_tasks, return_exceptions=True),
@@ -1691,16 +1632,14 @@ async def gather_all(cfg: dict, rescan_arenas: bool = False) -> tuple[dict[str, 
 
         hs = ok(hs, [h["url"] for h in cfg["high_schools"]])
         d1 = ok(d1, [f"espn:{c['espn_id']}" for c in cfg["colleges"]])
-        cc = ok(cc, [k for k in ("swic", "vincennes") if cc_cfg.get(k, True)])
+        cc = ok(cc, ["swic"])
         small = ok(small, [small_college_key(e) for e in small_cfg])
 
         # Vincennes and any other nationally ranked team in SWIC's conference are watched,
         # not visited: they get their own section and stay out of NEXT UP and the title.
-        fetched = {REGION24_NAMES[s.key] for s in cc}
-        rivals = [s for s in cc if s.key == "vincennes"]
-        cc = [s for s in cc if s.key != "vincennes"]
-        rivals += await asyncio.gather(*(process_region24_team(session, team, url) for team, url in d1_teams.items()
-                                         if team not in fetched and poll_rank(team, njcaa)))
+        rival_teams = [team for team in REGION24_D1_TEAMS if team != REGION24_NAMES["swic"]
+                       and (cc_cfg.get("vincennes", True) if team == REGION24_NAMES["vincennes"] else poll_rank(team, njcaa))]
+        rivals = [region24_rival(team, region, region_err) for team in rival_teams]
 
         def region24_team(s: School) -> str:
             return REGION24_NAMES.get(s.key) or s.key.removeprefix("r24:")
@@ -1709,16 +1648,16 @@ async def gather_all(cfg: dict, rescan_arenas: bool = False) -> tuple[dict[str, 
             s.net_rank = net_rank_for(c.get("net_name"), net)
         for s in cc + rivals:
             s.ranking = poll_rank(region24_team(s), njcaa)
-            s.record = records.get(region24_team(s))
-        for n in (net_note, njcaa_note, rec_note):
+            s.record = games_record(region.get(region24_team(s), []))
+        for n in (net_note, njcaa_note, region_err and f"Region 24: {region_err}"):
             if n:
                 notes.append(n)
 
         state, _ = season_state(hs + d1 + cc + small)
         if state == "pre":
-            last_records, _, _ = await fetch_region24(session, season_slug(season_start_year() - 1))
+            last_region, _ = await fetch_region24(session, season_slug(season_start_year() - 1))
             for s in cc + rivals:
-                s.last_season_record = last_records.get(region24_team(s))
+                s.last_season_record = games_record(last_region.get(region24_team(s), []))
             finals = await asyncio.gather(*(fetch_espn_last_season_record(session, c["espn_id"]) for c in cfg["colleges"]))
             for s, rec in zip(d1, finals):
                 s.last_season_record = rec
