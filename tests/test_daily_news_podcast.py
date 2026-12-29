@@ -50,6 +50,10 @@ def test_discussion_rows_send_the_article_not_the_thread(token: str) -> None:
     assert f'param2="{ARTICLE}"' in row
 
 
+def test_stltoday_rows_have_no_alternate(token: str) -> None:
+    assert dn.podcast_line("Story", "https://www.stltoday.com/news/local/article_1.html") == ""
+
+
 def test_no_alternate_without_a_token_or_a_usable_url(token: str, monkeypatch, tmp_path) -> None:
     assert dn.podcast_line("Ask HN", None) == ""
     assert dn.podcast_line("Odd", 'https://example.com/a "b"') == ""
