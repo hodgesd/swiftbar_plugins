@@ -80,6 +80,39 @@ def test_maxpreps_table_fallback_when_json_shape_changes():
     assert g.game_url.startswith("https://www.maxpreps.com/")
 
 
+def _streamed(html: str) -> str:
+    """The fixture's __NEXT_DATA__ page as MaxPreps has sent it since December 2026: the same
+    data in a script stream, split mid-value, with later mentions as references."""
+    props = bb._next_data(bb.soup_of(html))
+    stream = "11:" + json.dumps({"props": {"pageProps": props}}, separators=(",", ":"))
+    stream += '\n12:{"teamContext":"$11:props:pageProps:teamContext","contests":"$11:props:pageProps:contests"}'
+    half = len(stream) // 2
+    return "".join(f"<script>self.__next_f.push({json.dumps([1, part])})</script>" for part in (stream[:half], stream[half:]))
+
+
+def test_maxpreps_streamed_page_data():
+    url = "https://www.maxpreps.com/il/belleville/belleville-east-lancers/basketball/schedule/"
+    old = read("maxpreps_schedule_25-26.html")
+    s = bb.parse_maxpreps_schedule(_streamed(old), url, CITIES)
+    assert s == bb.parse_maxpreps_schedule(old, url, CITIES) and s.record == "10-20" and s.warning is None
+    rank, _ = bb.parse_maxpreps_rankings(_streamed(read("maxpreps_rankings_25-26.html")), "IL")
+    assert rank == 208
+
+
+def test_maxpreps_own_tournament_is_local_and_tba_opponent():
+    def team(tid, name, site):
+        t = [None] * 25
+        t[1], t[11], t[14] = tid, site, name
+        return t
+    contest = [None] * 25
+    contest[0], contest[3] = [team("v", "Vashon", 2), team("x", None, 2)], False
+    contest[5], contest[11], contest[21] = "Vashon Shootout", "2026-01-30T18:00:00", "Game"
+    props = {"teamContext": {"data": {"schoolName": "Vashon", "teamId": "v"}}, "contests": [contest]}
+    html = f'<script id="__NEXT_DATA__">{json.dumps({"props": {"pageProps": props}})}</script>'
+    (g,) = bb.parse_maxpreps_schedule(html, "u", CITIES).schedule
+    assert g.home_away == "Neutral" and g.local and g.opponent == "TBA"
+
+
 def test_maxpreps_table_reads_away_hat():
     # Live 2026-27 markup (no __NEXT_DATA__ contests): the hat is "@" then a space, which
     # \b after "@" never matched, so every away game was read as Home.
@@ -92,6 +125,7 @@ def test_maxpreps_table_reads_away_hat():
 </tbody></table>"""
     s = bb.parse_maxpreps_schedule(html, url, CITIES)
     assert [(g.opponent, g.home_away) for g in s.schedule] == [("O'Fallon", "Away"), ("Cahokia", "Home")]
+    assert "no page data" in s.warning
 
 
 def test_maxpreps_rankings():
@@ -162,23 +196,29 @@ def test_njcaa_polls_latest_d1():
     assert ranks == {"Snow College": 1, "Vincennes University": 9}   # unranked entries dropped
 
 
-def test_region24_standings():
-    recs = bb.parse_region24_standings(read("region24_standings.html"))
-    assert recs["Southwestern Illinois College"] == "27-8"
-    assert recs["Vincennes University"] == "12-21"      # Overall GP (58) is double-counted
+def test_region24_feed():
+    teams = bb.parse_region24_feed(read("region24_feed.xml"))
+    swic = teams["Southwestern Illinois College"]
+    # Sauk Valley (neutral), Rend Lake (won in overtime), Vincennes (home), Wabash Valley (to play)
+    assert [(g.home_away, g.opponent, g.result, g.score) for g in swic] == [
+        ("Neutral", "Sauk Valley Community College", "W", "88-71"),
+        ("Away", "Rend Lake College", "W", "99-95"),
+        ("Home", "Vincennes University", "W", "91-82"),
+        ("Home", "Wabash Valley College", None, None)]
+    assert swic[-1].tipoff_time == datetime(2027, 1, 9, 15, 0)
+    assert bb.games_record(swic) == "3-0" and bb.games_record(teams["Vincennes University"]) == "0-1"
+    assert bb.games_record(teams["Wabash Valley College"]) is None
+    assert not any("Jamboree" in name for name in teams)
+    tbd = teams["McKendree University"][0]
+    assert tbd.tipoff_time is None and tbd.date == datetime(2026, 10, 25)
 
 
-def test_region24_standings_overall_before_region_play():
-    recs = bb.parse_region24_standings(read("region24_standings_early.html"))
-    assert recs["Southwestern Illinois College"] == "7-2"   # Region column still 0-0
-    assert recs["Vincennes University"] == "7-3"
-
-
-def test_region24_d1_teams_skip_division_ii():
-    url = "https://www.njcaaregion24.com/sports/mbkb/2025-26/standings"
-    teams = bb.parse_region24_d1_teams(read("region24_standings.html"), url)
-    assert list(teams) == ["John A. Logan College", "Southwestern Illinois College", "Vincennes University"]
-    assert teams["John A. Logan College"] == "https://www.njcaaregion24.com/sports/mbkb/2025-26/schedule?teamId=b5turu8rtzjiz2ny"
+def test_region24_rival_keeps_its_cache_key_and_reports_errors():
+    teams = bb.parse_region24_feed(read("region24_feed.xml"))
+    s = bb.region24_rival("Vincennes University", teams, None)
+    assert (s.key, s.name, len(s.schedule), s.healthy) == ("vincennes", "Vincennes", 1, True)
+    s = bb.region24_rival("John A. Logan College", {}, "HTTP 202")
+    assert s.key == "r24:John A. Logan College" and s.fetch_error == "schedule: HTTP 202"
 
 
 def test_poll_rank_ignores_punctuation():
@@ -188,7 +228,7 @@ def test_poll_rank_ignores_punctuation():
     assert bb.rival_name("John A. Logan College") == "John A. Logan"
 
 
-# --- SWIC / Vincennes ------------------------------------------------------------------
+# --- SWIC / rivals ------------------------------------------------------------------
 
 def test_swic_schedule():
     s = bb.parse_swic_schedule(read("swic_schedule.html"))
@@ -202,26 +242,6 @@ def test_swic_schedule():
     assert jam.home_away == "Away" and jam.date.date() == date(2025, 10, 17)   # "Oct 17-18" -> first day
     played = by_opp["Brescia University JV"]
     assert (played.result, played.score) == ("W", "113-87")
-
-
-def test_vincennes_schedule_dedupes_next_event_card_and_converts_eastern():
-    url = "https://govutrailblazers.com/sports/mbkb/2025-26/schedule"
-    s = bb.parse_vincennes_schedule(read("vincennes_schedule.html"), url)
-    opps = [g.opponent for g in s.schedule]
-    assert opps.count("Lake Land College") == 1          # next-event card + row -> one game
-    assert "VU Jamboree" not in opps
-    home = [g for g in s.schedule if g.home_away == "Home"]
-    assert home and all(g.note == "Exhibition" for g in home)
-    daytona = next(g for g in s.schedule if g.opponent.startswith("Daytona"))
-    assert daytona.date.date() == date(2025, 10, 24)
-    assert daytona.tipoff_time == datetime(2025, 10, 24, 14, 45)   # 3:45 PM Eastern -> Central
-
-
-def test_region24_team_page_reads_central_time():
-    url = "https://www.njcaaregion24.com/sports/mbkb/2025-26/schedule?teamId=5cn1oho9oci74170"
-    s = bb.parse_vincennes_schedule(read("vincennes_schedule.html"), url, key="r24:X", name="X", tz=bb.CENTRAL)
-    daytona = next(g for g in s.schedule if g.opponent.startswith("Daytona"))
-    assert s.key == "r24:X" and daytona.tipoff_time == datetime(2025, 10, 24, 15, 45)
 
 
 def test_rival_games_say_at_and_skip_calendar(capsys):
@@ -490,6 +510,14 @@ def test_week_text_names_only_the_next_arena_game():
     for schools in ([], [team5]):
         text = bb.week_text(schools, arena)
         assert text.count("Team5 plays Drake") == 1 and "Team6" not in text
+
+
+def test_no_big_games_note_only_after_a_clean_empty_scan():
+    arena = bb.parse_arena_games({"events": [_event("1", "1839", "Kansas", "Missouri")]}, ARENAS, set())
+    failed = bb.School(key="arenas", url="", fetch_error="scan incomplete (Timeout)")
+    assert bb.no_big_games_note([], bb.DEFAULT_CONFIG) == ["No big games in St. Louis through Mar 15"]
+    assert not any(bb.no_big_games_note(a, bb.DEFAULT_CONFIG) for a in (arena, [failed]))
+    assert bb.no_big_games_note([], {"arenas": []}) == []
 
 
 def test_menu_state_counts_an_arena_game_after_the_season():

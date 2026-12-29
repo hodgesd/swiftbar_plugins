@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="ISO-8859-1"?>
+<rss xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:ps="http://www.prestosports.com/rss/schedule" version="2.0">
+  <channel>
+    <title>Region XXIV Men's Basketball Schedule</title>
+    <link>https://www.njcaaregion24.com/sports/mbkb/2026-27/schedule</link>
+    <description />
+    <language>en-us</language>
+    <category>Men's Basketball</category>
+    <dc:subject>Men's Basketball</dc:subject>
+    <dc:language>en-us</dc:language>
+    <item>
+      <title>Kaskaskia College vs. Danville Area CC Jamboree</title>
+      <link>https://www.njcaaregion24.com/sports/mbkb/2026-27/schedule#r3xqmrn2zq02g8vi</link>
+      <description>Men's Basketball on Oct 4, 2026: Kaskaskia College vs. Danville Area CC Jamboree, Danville Area CC Jamboree</description>
+      <category>Men's Basketball</category>
+      <pubDate>Sun, 04 Oct 2026 05:00:00 GMT</pubDate>
+      <guid>https://www.njcaaregion24.com/sports/mbkb/2026-27/schedule#r3xqmrn2zq02g8vi</guid>
+      <dc:date>2026-10-04T05:00:00Z</dc:date>
+      <ps:score />
+      <ps:opponent>at Danville Area CC Jamboree</ps:opponent>
+    </item>
+    <item>
+      <title>Sauk Valley Community College 71, Southwestern Illinois College 88 Final</title>
+      <link>https://www.njcaaregion24.com/sports/mbkb/2026-27/schedule#r7nsxa97z303cihr</link>
+      <description>Men's Basketball on Oct 30, 2026 at 3:00 PM: Sauk Valley Community College vs. Southwestern Illinois College, Final, 71-88</description>
+      <category>Men's Basketball</category>
+      <pubDate>Fri, 30 Oct 2026 20:00:00 GMT</pubDate>
+      <guid>https://www.njcaaregion24.com/sports/mbkb/2026-27/schedule#r7nsxa97z303cihr</guid>
+      <dc:date>2026-10-30T20:00:00Z</dc:date>
+      <ps:score>L, 88-71</ps:score>
+      <ps:opponent>vs. Southwestern Illinois College @ Yes</ps:opponent>
+    </item>
+    <item>
+      <title>Southwestern Illinois College 99, Rend Lake College 95 Final - OT</title>
+      <link>https://www.njcaaregion24.com/sports/mbkb/2026-27/schedule#ipidia1dnvx4ee5u</link>
+      <description>Men's Basketball on Nov 14, 2026 at 3:00 PM: Southwestern Illinois College vs. Rend Lake College, Final - OT, 99-95</description>
+      <category>Men's Basketball</category>
+      <pubDate>Sat, 14 Nov 2026 21:00:00 GMT</pubDate>
+      <guid>https://www.njcaaregion24.com/sports/mbkb/2026-27/schedule#ipidia1dnvx4ee5u</guid>
+      <dc:date>2026-11-14T21:00:00Z</dc:date>
+      <ps:score>W, 99-95</ps:score>
+      <ps:opponent>at Rend Lake College</ps:opponent>
+    </item>
+    <item>
+      <title>Vincennes University 82, Southwestern Illinois College 91 Final</title>
+      <link>https://www.njcaaregion24.com/sports/mbkb/2026-27/schedule#bd7x32tonjqp49g8</link>
+      <description>Men's Basketball on Dec 9, 2026 at 8:00 PM: Vincennes University vs. Southwestern Illinois College, Final, 82-91</description>
+      <category>Men's Basketball</category>
+      <pubDate>Thu, 10 Dec 2026 01:00:00 GMT</pubDate>
+      <guid>https://www.njcaaregion24.com/sports/mbkb/2026-27/schedule#bd7x32tonjqp49g8</guid>
+      <dc:date>2026-12-10T01:00:00Z</dc:date>
+      <ps:score>L, 91-82</ps:score>
+      <ps:opponent>at Southwestern Illinois College</ps:opponent>
+    </item>
+    <item>
+      <title>Wabash Valley College vs. Southwestern Illinois College</title>
+      <link>https://www.njcaaregion24.com/sports/mbkb/2026-27/schedule#9b7ue219ps0ptt4w</link>
+      <description>Men's Basketball on Jan 9, 2027 at 3:00 PM: Wabash Valley College vs. Southwestern Illinois College</description>
+      <category>Men's Basketball</category>
+      <pubDate>Sat, 09 Jan 2027 21:00:00 GMT</pubDate>
+      <guid>https://www.njcaaregion24.com/sports/mbkb/2026-27/schedule#9b7ue219ps0ptt4w</guid>
+      <dc:date>2027-01-09T21:00:00Z</dc:date>
+      <ps:score />
+      <ps:opponent>at Southwestern Illinois College</ps:opponent>
+    </item>
+    <item>
+      <title>Rend Lake College vs. McKendree University</title>
+      <link>https://www.njcaaregion24.com/sports/mbkb/2026-27/schedule#jqwutd6krkt1jtam</link>
+      <description>Men's Basketball on Oct 25, 2026: Rend Lake College vs. McKendree University</description>
+      <category>Men's Basketball</category>
+      <pubDate>Sun, 25 Oct 2026 05:00:00 GMT</pubDate>
+      <guid>https://www.njcaaregion24.com/sports/mbkb/2026-27/schedule#jqwutd6krkt1jtam</guid>
+      <dc:date>2026-10-25T05:00:00Z</dc:date>
+      <ps:score />
+      <ps:opponent>at McKendree University</ps:opponent>
+    </item>
+  </channel>
+</rss>
