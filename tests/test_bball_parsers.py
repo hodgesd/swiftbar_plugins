@@ -409,21 +409,144 @@ def test_today_text_off_season():
 def test_week_text_dates_each_game_and_stops_after_seven_days():
     swic = _school("SWIC", _game(15, "Home", "Lincoln Land", "19:30"), _game(17, "Home", "Lake Land", "15:00"),
                    _game(22, "Home", "Kaskaskia", "19:00"))
-    assert bb.week_text([swic]) == (
+    assert bb.week_text([swic], []) == (
         "Today is Thursday, January 15, 2026. Local basketball games in the next 7 days:\n"
         "Thu Jan 15: SWIC hosts Lincoln Land at 7:30 PM.\n"
         "Sat Jan 17: SWIC hosts Lake Land at 3 PM.")
 
 
 def test_week_text_with_no_games():
-    assert bb.week_text([_school("SWIC")]).endswith("in the next 7 days:\nNone.")
+    assert bb.week_text([_school("SWIC")], []).endswith("in the next 7 days:\nNone.")
 
 
 def test_week_text_adds_the_next_game_for_teams_idle_this_week():
     swic = _school("SWIC", _game(15, "Home", "Lincoln Land", "19:30"), _game(31, "Home", "Kaskaskia", "15:00"))
     mck = _school("McKendree", _game(28, "Home", "Drury", "19:00"), _game(30, "Home", "Quincy", "19:00"))
-    assert bb.week_text([swic, mck]) == (
+    assert bb.week_text([swic, mck], []) == (
         "Today is Thursday, January 15, 2026. Local basketball games in the next 7 days:\n"
         "Thu Jan 15: SWIC hosts Lincoln Land at 7:30 PM.\n"
         "Next home or nearby game for teams with none in the next 7 days (a team can also appear above as a visitor):\n"
         "Wed Jan 28: McKendree hosts Drury at 7 PM.")
+
+
+# --- St. Louis arenas ----------------------------------------------------------------------
+
+def _event(event_id: str, venue_id: str, away: str, home: str, neutral: bool = True, home_id: str = "142",
+           rank: int = 99, when: str = "2026-01-19T00:30Z", status: str = "STATUS_SCHEDULED") -> dict:
+    """Shaped like an ESPN scoreboard event (Illinois at Missouri, 2026-12-20)."""
+    return {"id": event_id, "date": when, "competitions": [{
+        "neutralSite": neutral, "venue": {"id": venue_id, "fullName": "Enterprise Center"},
+        "status": {"type": {"name": status, "completed": False}},
+        "competitors": [
+            {"homeAway": "home", "score": "0", "team": {"id": home_id, "shortDisplayName": home}, "curatedRank": {"current": 99}},
+            {"homeAway": "away", "score": "0", "team": {"id": "1", "shortDisplayName": away}, "curatedRank": {"current": rank}},
+        ]}]}
+
+
+ARENAS = bb.DEFAULT_CONFIG["arenas"]
+
+
+def test_arena_games_any_teams_but_not_tracked_home_games():
+    data = {"events": [
+        _event("1", "1839", "Kansas", "Missouri", rank=4),
+        _event("2", "9999", "Duke", "UNC"),
+        _event("3", "1947", "Dayton", "Saint Louis", neutral=False, home_id="139"),
+        _event("4", "1839", "Drake", "Bradley", status="STATUS_POSTPONED"),
+        {"id": "5", "date": "2026-01-19T00:30Z", "competitions": None},
+        _event("6", "1839", "Drake", None),
+    ]}
+    (s,) = bb.parse_arena_games(data, ARENAS, {"139"})
+    g = s.schedule[0]
+    assert (s.key, s.short, g.opponent, g.venue) == ("arena:1", "#4 Kansas", "Missouri", "Enterprise Center")
+    assert g.tipoff_time == datetime(2026, 1, 18, 18, 30) and bb.listed_games(s) == [g]
+
+
+def test_arena_game_already_listed_by_a_tracked_team_appears_once(capsys):
+    arena = bb.parse_arena_games({"events": [_event("1", "1839", "Illinois", "Missouri")]}, ARENAS, set())
+    illinois = _school("Illinois", _game(18, "Neutral", "Missouri", "18:30", venue="Enterprise Center",
+                                         game_url="https://www.espn.com/mens-college-basketball/game/_/gameId/1/illinois-missouri"))
+    assert bb.with_arena_games([illinois], arena) == [illinois]
+    assert bb.with_arena_games([], arena) == arena
+    bb.print_big_games(arena)
+    bb.print_next_up([illinois], 5, arena)
+    out = capsys.readouterr().out
+    assert "Illinois vs Missouri · Enterprise Center" in out and "NEXT UP" not in out
+
+
+def test_stale_team_schedule_yields_to_the_scoreboard():
+    arena = bb.parse_arena_games({"events": [_event("1", "1839", "Illinois", "Missouri")]}, ARENAS, set())
+    game = _game(18, "Neutral", "Missouri", "12:00", game_url="https://www.espn.com/x/_/gameId/1/illinois-missouri")
+    other = _game(20, "Home", "Iowa")
+    merged = bb.with_arena_games([_school("Illinois", game, other, fetch_error="Timeout")], arena)
+    assert merged[0].schedule == [other] and merged[0].fetch_error and merged[1:] == arena
+
+
+def test_week_text_names_only_the_next_arena_game():
+    events = [_event(str(i), "1839", f"Team{i}", "Drake", when=f"2026-03-0{i}T18:00Z") for i in (5, 6, 7)]
+    arena = bb.parse_arena_games({"events": events}, ARENAS, set())
+    # Named even when the visitor is a tracked team that also plays this week.
+    team5 = _school("Team5", _game(16, "Home", "Iowa"), bb.Game(
+        date=datetime(2026, 3, 5), home_away="Neutral", opponent="Drake", game_url=arena[0].schedule[0].game_url))
+    for schools in ([], [team5]):
+        text = bb.week_text(schools, arena)
+        assert text.count("Team5 plays Drake") == 1 and "Team6" not in text
+
+
+def test_menu_state_counts_an_arena_game_after_the_season():
+    arena = bb.parse_arena_games({"events": [_event("1", "1839", "Kansas", "Missouri")]}, ARENAS, set())
+    assert bb.menu_state([], []) == ("over", None) and bb.menu_state([], arena) == ("in", None)
+
+
+def _arena_runner(monkeypatch, tmp_path, state: dict):
+    """run() -> (school keys, days asked for), against a fake ESPN and clock driven by `state`."""
+    monkeypatch.delenv("BBALL_NO_CACHE", raising=False)
+    monkeypatch.setattr(bb, "ARENA_CACHE_FILE", tmp_path / "arenas.json")
+    monkeypatch.setattr(bb, "now_local", lambda: state["now"])
+    monkeypatch.setattr(bb, "today", lambda: state["now"].date())
+    asked: list[str] = []
+
+    async def fake_fetch(session, url, *, want_json=False):
+        day = url[-8:]
+        asked.append(day)
+        state["active"] = state.get("active", 0) + 1
+        state["peak"] = max(state.get("peak", 0), state["active"])
+        await bb.asyncio.sleep(0)
+        state["active"] -= 1
+        if day in state.get("down", ()) or state.get("down") == "all":
+            return {}, "Timeout"
+        return {"events": state["events"].get(day, [])}, None
+
+    monkeypatch.setattr(bb, "fetch", fake_fetch)
+
+    def run() -> tuple[list[str], list[str]]:
+        asked.clear()
+        return [s.key for s in bb.asyncio.run(bb.process_arenas(None, bb.DEFAULT_CONFIG))], list(asked)
+
+    return run
+
+
+def test_arena_scan_runs_once_per_calendar_day(monkeypatch, tmp_path):
+    state = {"now": datetime(2026, 1, 15, 7, 0), "events": {"20260118": [_event("1", "1839", "Kansas", "Missouri")]}}
+    run = _arena_runner(monkeypatch, tmp_path, state)
+    keys, asked = run()
+    assert keys == ["arena:1"] and len(asked) == 60
+    assert state["peak"] == bb.FETCH_LIMIT_PER_HOST   # queued days must not burn their timeout
+    # A refresh later that day reads only today, and what it finds survives a failed one.
+    state["now"] = datetime(2026, 1, 15, 14, 0)
+    state["events"]["20260115"] = [_event("2", "1947", "Drake", "Bradley", when="2026-01-15T20:00Z")]
+    assert run() == (["arena:2", "arena:1"], ["20260115"])
+    state["down"] = "all"
+    assert run() == (["arena:2", "arena:1", "arenas"], ["20260115"])
+    # Early the next morning is a new day: scan again so the 60th day is covered.
+    state.update(now=datetime(2026, 1, 16, 2, 0), down=())
+    assert len(run()[1]) == 60
+
+
+def test_arena_scan_keeps_what_it_got_and_gives_up_in_an_outage(monkeypatch, tmp_path):
+    state = {"now": datetime(2026, 1, 15, 7, 0), "down": ["20260116"],
+             "events": {"20260118": [_event("1", "1839", "Kansas", "Missouri")]}}
+    run = _arena_runner(monkeypatch, tmp_path, state)
+    assert run()[0] == ["arena:1", "arenas"]
+    state["down"] = "all"
+    keys, asked = run()   # incomplete, so it scans again, but not 60 dead requests
+    assert keys == ["arena:1", "arenas"] and len(asked) < 10
