@@ -9,7 +9,7 @@
 # ///
 
 # <swiftbar.title>Local Basketball</swiftbar.title>
-# <swiftbar.version>v4.10</swiftbar.version>
+# <swiftbar.version>v4.11</swiftbar.version>
 # <swiftbar.author>Derrick Hodges</swiftbar.author>
 # <swiftbar.author.github>hodgesd</swiftbar.author.github>
 # <swiftbar.desc>Home games, records and rankings for local high school, JUCO, D1, D2, D3 and NAIA basketball. Teams configurable via ~/.config/swiftbar-plugins/bball.json</swiftbar.desc>
@@ -195,6 +195,7 @@ class School:
     level: Optional[str] = None            # "D2" | "D3" | "NAIA": shown where a rank would be
     record: Optional[str] = None
     ranking: Optional[int] = None          # state rank (HS), AP rank (D1), poll rank (JUCO)
+    division_rank: str | None = None       # HS class rank as the menu shows it: "4A #20"
     net_rank: Optional[int] = None
     rankings_tooltip: Optional[str] = None
     streak: Optional[int] = None
@@ -571,11 +572,16 @@ def parse_maxpreps_schedule(html: str, schedule_url: str, local_cities: list[str
     return school
 
 
-def parse_maxpreps_rankings(html: str, state_abbrev: str) -> tuple[Optional[int], Optional[str]]:
-    """Returns (state_rank, tooltip) from a MaxPreps team rankings page."""
+def parse_maxpreps_rankings(html: str, state_abbrev: str) -> tuple[int | None, str | None, str | None]:
+    """Returns (state_rank, division_rank, tooltip) from a MaxPreps team rankings page.
+
+    division_rank is the class rank as the menu shows it: "Illinois Division 4A" #20 is
+    "4A #20", and Missouri's "Division 4" (MSHSAA Class 4) #1 is "C4 #1".
+    """
     soup = soup_of(html)
     rank_list = ((_next_data(soup).get("teamContext") or {}).get("rankingsData") or {}).get("data") or []
     state_rank = div_rank = stl_rank = None
+    division = None
     for r in rank_list:
         val = r.get("rank")
         if not isinstance(val, int):
@@ -585,6 +591,8 @@ def parse_maxpreps_rankings(html: str, state_abbrev: str) -> tuple[Optional[int]
             state_rank = val
         elif "Division" in ctx or "Class" in ctx:
             div_rank = val
+            label = ctx.split()[-1]
+            division = f"{'C' if label.isdigit() else ''}{label} #{val}"
         elif "St. Louis" in ctx:
             stl_rank = val
     if state_rank is None:  # HTML fallback
@@ -602,7 +610,7 @@ def parse_maxpreps_rankings(html: str, state_abbrev: str) -> tuple[Optional[int]
         parts.append(f"{state_abbrev} Div# {div_rank}")
     if stl_rank is not None:
         parts.append(f"STL# {stl_rank}")
-    return state_rank, (" | ".join(parts) if parts else None)
+    return state_rank, division, (" | ".join(parts) if parts else None)
 
 
 async def process_high_school(session: aiohttp.ClientSession, schedule_url: str, cfg: dict) -> School:
@@ -620,7 +628,7 @@ async def process_high_school(session: aiohttp.ClientSession, schedule_url: str,
         school.fetch_error = (school.fetch_error + "; " if school.fetch_error else "") + f"rankings: {err_rank}"
     else:
         try:
-            school.ranking, school.rankings_tooltip = parse_maxpreps_rankings(html_rank, state)
+            school.ranking, school.division_rank, school.rankings_tooltip = parse_maxpreps_rankings(html_rank, state)
         except Exception:
             pass
     if school.healthy:
@@ -1305,8 +1313,9 @@ def school_line(s: School, rank_scope: str, state: str = "in") -> str:
     rec = f"({s.record})" if s.record else ""
     if state == "pre" and s.last_season_record:
         rec = f"({s.last_season_record}) last season"
-    if rank_scope:   # high schools: "[IL #123]"
-        rank_col = (f"[{rank_scope} #{s.ranking}]" if s.ranking else "[  -  ]").ljust(10)
+    if rank_scope:   # high schools: class rank "[4A #20]", else state rank "[IL #123]"
+        rank_col = (f"[{s.division_rank}]" if s.division_rank else
+                    f"[{rank_scope} #{s.ranking}]" if s.ranking else "[  -  ]").ljust(10)
         name_col = (s.name or "Unknown").ljust(24)
         text = f"{warn}{rank_col} {name_col} {rec.ljust(6)} {streak_txt.ljust(4)} {dot}"
     else:            # colleges: NET (D1) or poll (JUCO) rank
