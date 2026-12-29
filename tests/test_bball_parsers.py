@@ -95,8 +95,8 @@ def test_maxpreps_streamed_page_data():
     old = read("maxpreps_schedule_25-26.html")
     s = bb.parse_maxpreps_schedule(_streamed(old), url, CITIES)
     assert s == bb.parse_maxpreps_schedule(old, url, CITIES) and s.record == "10-20" and s.warning is None
-    rank, _ = bb.parse_maxpreps_rankings(_streamed(read("maxpreps_rankings_25-26.html")), "IL")
-    assert rank == 208
+    rank, division, _ = bb.parse_maxpreps_rankings(_streamed(read("maxpreps_rankings_25-26.html")), "IL")
+    assert (rank, division) == (208, "4A #79")
 
 
 def test_maxpreps_own_tournament_is_local_and_tba_opponent():
@@ -129,9 +129,23 @@ def test_maxpreps_table_reads_away_hat():
 
 
 def test_maxpreps_rankings():
-    rank, tooltip = bb.parse_maxpreps_rankings(read("maxpreps_rankings_25-26.html"), "IL")
+    rank, division, tooltip = bb.parse_maxpreps_rankings(read("maxpreps_rankings_25-26.html"), "IL")
     assert rank == 208
+    assert division == "4A #79"
     assert tooltip == "IL# 208 | IL Div# 79 | STL# 64"
+
+
+def test_maxpreps_rankings_missouri_class():
+    html = ('<script id="__NEXT_DATA__">{"props": {"pageProps": {"teamContext": {"rankingsData": {"data": ['
+            '{"rankingType": 1, "contextName": "Missouri", "rank": 3},'
+            '{"rankingType": 4, "contextName": "Missouri Division 4", "rank": 1}]}}}}}</script>')
+    assert bb.parse_maxpreps_rankings(html, "MO")[:2] == (3, "C4 #1")
+
+
+def test_hs_line_shows_class_rank():
+    s = bb.School(key="k", url="u", name="Belleville West Maroons", record="9-3", ranking=31, division_rank="4A #20")
+    assert bb.school_line(s, "IL").split()[:3] == ["[4A", "#20]", "Belleville"]
+    assert bb.school_line(bb.replace(s, division_rank=None), "IL").split()[:3] == ["[IL", "#31]", "Belleville"]
 
 
 # --- ESPN ------------------------------------------------------------------------------
