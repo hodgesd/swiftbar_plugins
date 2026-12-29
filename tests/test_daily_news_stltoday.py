@@ -3,7 +3,11 @@
 Run:  uv run --with pytest --with aiohttp --with beautifulsoup4 --with feedparser \
         --with requests pytest tests/test_daily_news_stltoday.py
 """
+import asyncio
 import importlib.util
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from io import StringIO
 from pathlib import Path
 
 import pytest
@@ -44,3 +48,45 @@ def test_sports_opinion_and_business_get_two_rows_beyond_the_limit() -> None:
 ])
 def test_unwanted_story_types(headline: str, path: str, unwanted: bool) -> None:
     assert dn.is_unwanted_stl_story(headline, dn.STLTODAY_URL + path) is unwanted
+
+
+@pytest.fixture
+def site(monkeypatch: pytest.MonkeyPatch):
+    """A stand-in stltoday.com: set `reply` to (status, body); `paths` lists what was requested."""
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            server.paths.append(self.path)
+            status, body = server.reply
+            self.send_response(status)
+            if status == 429:
+                self.send_header("Retry-After", "0")
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(body.encode())
+
+        def log_message(self, *args) -> None:
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    server.paths = []
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setattr(dn, "STLTODAY_URL", f"http://127.0.0.1:{server.server_port}")
+    yield server
+    server.shutdown()
+    server.server_close()
+
+
+@pytest.mark.parametrize(("reply", "shown"), [
+    ((200, block("TheLatest", ["/news/a", "/news/b"])), "Story /news/b"),
+    ((429, "Too Many Requests"), "Error fetching STLToday: 429"),
+])
+def test_a_run_makes_one_request(site, reply: tuple, shown: str) -> None:
+    site.reply = reply
+    out = StringIO()
+    asyncio.run(dn.fetch_stltoday(out))
+    assert shown in out.getvalue()
+    assert len(site.paths) == 1
+
+
+def test_article_pages_are_not_fetched_from_other_sections() -> None:
+    assert not dn.previewable("https://www.stltoday.com/news/local/article_1.html")

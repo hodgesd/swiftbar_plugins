@@ -10,7 +10,7 @@
 # ///
 
 # <swiftbar.title>Combined Tech News</swiftbar.title>
-# <swiftbar.version>v3.13</swiftbar.version>
+# <swiftbar.version>v3.14</swiftbar.version>
 # <swiftbar.author>Derrick Hodges</swiftbar.author>
 # <swiftbar.author.github>hodgesd</swiftbar.author.github>
 # <swiftbar.desc>Combines STLToday, STL PR, BND, Techmeme, Lobste.rs, Hacker News, and the Illinois, Local & Agentic AI, Homelab/NixOS, NBA, Local Hoops, EV/Solar, Fitness 50+ and Business Aviation topics in one dropdown</swiftbar.desc>
@@ -157,9 +157,10 @@ def podcast_token() -> Optional[str]:
 # YouTube links are videos with no article text to read. BND rows (apple.news, or bnd.com
 # when News lacks the story) do get the row: the worker follows apple.news to bnd.com, and
 # read 2 of 3 BND stories in full on 2026-12-14. A subscriber-only story fails with an ntfy
-# alert, since the worker won't read a teaser.
-NO_PODCAST_HOSTS = {"news.google.com", "youtube.com", "www.youtube.com", "m.youtube.com",
-                    "youtu.be"}
+# alert, since the worker won't read a teaser. STLToday is left out because its terms bar
+# automated collection: Derrick reads the stories in a browser, with a subscription.
+NO_PODCAST_HOSTS = {"stltoday.com", "www.stltoday.com", "news.google.com", "youtube.com",
+                    "www.youtube.com", "m.youtube.com", "youtu.be"}
 
 
 def is_param_url(url: Optional[str]) -> bool:
@@ -173,7 +174,7 @@ def podcast_line(label: str, url: Optional[str]) -> str:
     SwiftBar swaps it in for the line printed just before it while Option is held, so it
     must directly follow its headline at the same depth. `label` is that row's escaped text.
     Empty when there is no article URL, the URL can't be a SwiftBar param, or no token.
-    Also empty for hosts in NO_PODCAST_HOSTS, where every send would come back a failure."""
+    Also empty for hosts in NO_PODCAST_HOSTS, which the worker can't or shouldn't read."""
     if not is_param_url(url) or urlsplit(url).hostname in NO_PODCAST_HOSTS:
         return ""
     if podcast_token() is None:
@@ -363,9 +364,10 @@ BROWSER_UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.3
 
 # These answer scripted requests with consent walls, bot checks or 429s — skip the request
 # (Google News links end on a JavaScript redirect page whose description is Google's own;
-# selfh.st's newsletter pages open with sponsor blocks, so its feed subtitle reads better)
+# selfh.st's newsletter pages open with sponsor blocks, so its feed subtitle reads better;
+# stltoday.com's terms bar scripts, so the plugin loads its homepage and no article pages)
 SKIP_PREVIEW_HOSTS = ("youtube.com", "youtu.be", "reddit.com", "x.com", "twitter.com",
-                      "news.google.com", "selfh.st")
+                      "news.google.com", "selfh.st", "stltoday.com")
 
 # Site-wide descriptions that say nothing about the individual article
 BOILERPLATE_DESCRIPTIONS = (
@@ -1063,11 +1065,14 @@ def setup_sync_session() -> requests.Session:
     session = requests.Session()
     session.headers.update(headers)
 
+    # A 429 is not retried: the site is asking for fewer requests, and the next run is soon
+    # enough. urllib3 would still retry one that names a Retry-After unless told not to.
     retry_strategy = Retry(
         total=5,
         backoff_factor=1,
-        status_forcelist=[429, 500, 502, 503, 504],
-        allowed_methods=["GET", "HEAD"]
+        status_forcelist=[500, 502, 503, 504],
+        allowed_methods=["GET", "HEAD"],
+        respect_retry_after_header=False
     )
     adapter = HTTPAdapter(max_retries=retry_strategy)
     session.mount('https://', adapter)
@@ -1599,7 +1604,7 @@ def parse_stltoday(html: str) -> list:
             article = Article(
                 headline=title_elem.get('aria-label') or title_elem.get_text(strip=True),
                 link=title_elem['href'],
-                summary=summary_elem.get_text(strip=True) if summary_elem else "No summary",
+                summary=summary_elem.get_text(strip=True) if summary_elem else '',
                 category=category
             ).with_full_link(STLTODAY_URL)
 
@@ -1637,11 +1642,7 @@ async def fetch_stltoday(buffer=None):
             # Error message
             buffer.write(f"--⚠️ {articles[0]}\n")
         else:
-            missing = [a.link for a in articles if a.summary in ('', 'No summary')]
-            previews = await fetch_previews(missing)
             for article in articles:
-                if article.summary in ('', 'No summary'):
-                    article.summary = previews.get(article.link, '')
                 buffer.write(format_stl_headline(article))
 
     except Exception as e:
