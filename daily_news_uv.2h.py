@@ -10,7 +10,7 @@
 # ///
 
 # <swiftbar.title>Combined Tech News</swiftbar.title>
-# <swiftbar.version>v3.12</swiftbar.version>
+# <swiftbar.version>v3.13</swiftbar.version>
 # <swiftbar.author>Derrick Hodges</swiftbar.author>
 # <swiftbar.author.github>hodgesd</swiftbar.author.github>
 # <swiftbar.desc>Combines STLToday, STL PR, BND, Techmeme, Lobste.rs, Hacker News, and the Illinois, Local & Agentic AI, Homelab/NixOS, NBA, Local Hoops, EV/Solar, Fitness 50+ and Business Aviation topics in one dropdown</swiftbar.desc>
@@ -189,8 +189,9 @@ def podcast_line(label: str, url: Optional[str]) -> str:
 # the original. On a row that opens a discussion page (Hacker News, Lobste.rs) it is the other
 # way round: a click opens the discussion, ⇧-click the readable article. SwiftBar can only
 # swap a row for ⌥, so the row can't change while ⇧ is held; the click runs this file, which
-# checks the key, so keep ⇧ down until the page opens. Add a site here to lock it.
-PAYWALLED_SITES = ("stltoday.com", "nytimes.com", "wsj.com", "ft.com", "bloomberg.com",
+# checks the key, so keep ⇧ down until the page opens. Add a site here to lock it, but not one
+# with its own subscription (stltoday.com): its original opens in full once logged in.
+PAYWALLED_SITES = ("nytimes.com", "wsj.com", "ft.com", "bloomberg.com",
                    "washingtonpost.com", "theinformation.com", "reuters.com")
 # Query params that mark a subscriber's gift link (Techmeme often uses them): the article
 # should already open in full, so no lock. NYT; WSJ; Bloomberg and FT; Washington Post.
