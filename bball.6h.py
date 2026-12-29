@@ -9,7 +9,7 @@
 # ///
 
 # <swiftbar.title>Local Basketball</swiftbar.title>
-# <swiftbar.version>v4.11</swiftbar.version>
+# <swiftbar.version>v4.12</swiftbar.version>
 # <swiftbar.author>Derrick Hodges</swiftbar.author>
 # <swiftbar.author.github>hodgesd</swiftbar.author.github>
 # <swiftbar.desc>Home games, records and rankings for local high school, JUCO, D1, D2, D3 and NAIA basketball. Teams configurable via ~/.config/swiftbar-plugins/bball.json</swiftbar.desc>
@@ -1467,23 +1467,46 @@ def no_big_games_note(arena: list[School], cfg: dict) -> list[str]:
     return [f"No big games in St. Louis through {today() + timedelta(days=ARENA_SCAN_DAYS - 1):%b %-d}"]
 
 
-def print_next_up(schools: list[School], count: int, arena: list[School]) -> None:
-    """The next `count` games, leaving out those already shown in BIG GAMES IN ST. LOUIS."""
+def print_next_up(schools: list[School], count: int, arena: list[School], rivals: list[School] = ()) -> None:
+    """The next `count` games, leaving out those already shown in BIG GAMES IN ST. LOUIS.
+    Rivals never play here, but they rank an opponent: "#2 Vincennes University at SWIC"."""
     shown = {a.key.removeprefix("arena:") for a in arena}
-    print_game_rows("NEXT UP", [(s, g) for s, g in upcoming_listed(schools) if espn_event_id(g) not in shown][:count])
+    print_game_rows("NEXT UP", [(s, g) for s, g in upcoming_listed(schools) if espn_event_id(g) not in shown][:count],
+                    ranked=[*schools, *rivals])
 
 
-def print_game_rows(header: str, pairs: list[tuple[School, Game]]) -> None:
+def rank_tag(s: School) -> str:
+    """The rank a school's section row shows, as a name prefix: "4A #20" (high school class
+    rank), "#12" (NET, else AP, for D1; NJCAA poll for JUCO), or "" when it has none.
+    A high school's state rank is left out: "#394" in front of a name reads like a top 25."""
+    if s.division_rank:
+        return s.division_rank
+    r = None if "maxpreps.com" in s.key else s.net_rank or s.ranking
+    return f"#{r}" if r else ""
+
+
+def ranked_name(name: str, s: School | None) -> str:
+    tag = rank_tag(s) if s else ""
+    return f"{tag} {name}" if tag else name
+
+
+def print_game_rows(header: str, pairs: list[tuple[School, Game]], ranked: list[School] = ()) -> None:
+    """One Menlo row per game. Teams in `ranked` get their rank in front of their name, the
+    opponent too when it is one of them (matched like the poll: "Vincennes University" is the
+    rival "Vincennes")."""
     if not pairs:
         return
+    by_key = {_team_key(short_name(t)): t for t in ranked}
     print("---")
     print(f"{header} | size=13 color={COLOR_MUTED}")
     for s, g in pairs:
         when = f"{g.tipoff_time:%H%M}" if g.tipoff_time else "TBD "
+        me = ranked_name(short_name(s), s if ranked else None)
+        opp = ranked_name(g.opponent, by_key.get(_team_key(rival_name(g.opponent))))
         if g.home_away == "Home":
-            who = f"{g.opponent} at {short_name(s)}"
+            who = f"{opp} at {me}"
         else:
-            who = f"{short_name(s)} vs {g.opponent}" + (f" · {g.venue}" if g.venue else "")
+            who = f"{me} vs {opp}" + (f" · {g.venue}" if g.venue else "")
         if g.note:
             who += f" · {g.note}"
         is_today = g.date.date() == today()
@@ -1721,7 +1744,7 @@ async def run_menu() -> None:
     print_title(with_arena_games(local, sections["arena"]), state, first_game)
     print_big_games(sections["arena"])
     if state == "in":
-        print_next_up(local, cfg["next_up_count"], sections["arena"])
+        print_next_up(local, cfg["next_up_count"], sections["arena"], sections["rivals"])
     else:
         print_openers(local, first_game)
     print_section(sections["il"], "IL", "ILLINOIS HIGH SCHOOLS", state, cfg)
