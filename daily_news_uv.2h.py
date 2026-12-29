@@ -10,7 +10,7 @@
 # ///
 
 # <swiftbar.title>Combined Tech News</swiftbar.title>
-# <swiftbar.version>v3.9</swiftbar.version>
+# <swiftbar.version>v3.10</swiftbar.version>
 # <swiftbar.author>Derrick Hodges</swiftbar.author>
 # <swiftbar.author.github>hodgesd</swiftbar.author.github>
 # <swiftbar.desc>Combines STLToday, STL PR, BND, Techmeme, Lobste.rs, Hacker News, and the Illinois, Local & Agentic AI, Homelab/NixOS, NBA, Local Hoops, EV/Solar, Fitness 50+ and Business Aviation topics in one dropdown</swiftbar.desc>
@@ -544,6 +544,7 @@ async def fetch_previews(urls) -> dict:
 # whole trailing bullets are dropped first, so sentences are never cut mid-way.
 HN_TOOLTIP_MAX_LINES = 20
 HN_TOOLTIP_WRAP_CHARS = 60
+STLPR_SHORT_ROWS = 4  # STL PR rows above the height where Hacker News starts
 
 
 def cap_tooltip(text: str, max_chars: int) -> str:
@@ -1252,8 +1253,8 @@ def apple_news_links(urls: list) -> dict:
     return {url: f"https://apple.news/{article_id}" for url, article_id in ids.items()}
 
 
-def format_stlpr_headline(article: Article) -> str:
-    """Format STL PR article for SwiftBar menu display"""
+def format_stlpr_headline(article: Article, ai_summary: Optional[str] = None) -> str:
+    """Format STL PR article for SwiftBar menu display. `ai_summary` replaces its own."""
     # Map long category names to concise one-word versions
     category_map = {
         "Government, Politics & Issues": "Politics",
@@ -1269,7 +1270,8 @@ def format_stlpr_headline(article: Article) -> str:
     # Use mapped category if available, otherwise use original
     short_category = category_map.get(article.category, article.category)
     display_headline = f"[{short_category}] {article.headline}"
-    tooltip = tooltip_param(article.summary, article.headline)
+    tooltip = (multiline_tooltip_param(ai_summary) if ai_summary
+               else tooltip_param(article.summary, article.headline))
     return headline_row(display_headline, article.link, article.link, tooltip)
 
 
@@ -1295,6 +1297,36 @@ async def fetch_service_summaries(session, story_ids, llm: bool, path: str = "hn
              if isinstance(entry, dict) and entry.get('summary')}
     debug(f"service: {len(found)} of {len(story_ids)} ids (llm={int(llm)})")
     return found
+
+
+async def article_summaries(articles) -> dict:
+    """Map article URL -> AI summary for the (url, title) pairs given. The shared service has a
+    local model on m5 write them a few times a day (docs/HN-SUMMARIES.md in nix-config). Asking
+    about a story it hasn't seen queues it, so a new one is left out here until the next batch.
+    Kept in the local cache too, so they still show off the tailnet."""
+    def cache_id(url):
+        return f"article-{hashlib.sha256(url.encode()).hexdigest()}"
+
+    wanted = {url: title for url, title in articles if previewable(url)}
+    summaries = {url: text for url in wanted if (text := get_cached_summary(cache_id(url)))}
+    missing = [{'url': url, 'title': title} for url, title in wanted.items() if url not in summaries]
+    base_url = summary_config()['summary_service_url']
+    if not missing or not base_url:
+        return summaries
+    try:
+        timeout = ClientTimeout(total=SERVICE_TOTAL_TIMEOUT[False], connect=SERVICE_CONNECT_TIMEOUT)
+        async with aiohttp.ClientSession(timeout=timeout) as session, \
+                session.post(f"{base_url}/articles", json={'articles': missing}) as response:
+            response.raise_for_status()
+            served = await response.json()
+    except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as exc:
+        debug(f"service: articles: {exc.__class__.__name__}: {exc}")
+        return summaries
+    for url, entry in served.items():
+        summaries[url] = entry['summary']
+        save_summary_cache(cache_id(url), entry['summary'])
+    debug(f"service: {len(served)} of {len(missing)} articles")
+    return summaries
 
 
 async def resolve_hn_summaries(session, hits, llm: bool = False) -> dict:
@@ -1699,10 +1731,17 @@ async def fetch_stlpr(buffer=None):
             # Error message
             buffer.write(f"--⚠️ {articles[0]}\n")
         else:
-            previews = await fetch_previews(a.link for a in articles if not a.summary)
-            for article in articles:
+            ai = await article_summaries((a.link, a.headline) for a in articles)
+            previews = await fetch_previews(a.link for a in articles
+                                            if not a.summary and a.link not in ai)
+            for row, article in enumerate(articles):
                 article.summary = article.summary or previews.get(article.link, '')
-                buffer.write(format_stlpr_headline(article))
+                summary = ai.get(article.link, '')
+                # This submenu opens 2nd from the top, where macOS would clip a full summary
+                # on the first rows (see HN_TOOLTIP_MAX_LINES): those get its first paragraph
+                if row < STLPR_SHORT_ROWS:
+                    summary = summary.split('\n\n')[0]
+                buffer.write(format_stlpr_headline(article, summary))
 
     except Exception as e:
         buffer.write(f"--⚠️ Error fetching STL PR: {e} | color=red\n")
@@ -1726,6 +1765,7 @@ class Topic:
     per_feed_max: int = 3
     exclude: Optional[str] = None
     include: Optional[str] = None  # when set, a title must match it to be kept
+    ai_summaries: bool = True      # tooltips from article_summaries, where it has one
 
 
 @dataclass
@@ -1844,6 +1884,7 @@ TOPICS = (
         max_age_days=7,
         per_feed_max=4,
         exclude=r"Get Your Latest NBA News",
+        ai_summaries=False,  # short wire items, stale before a batch reaches them
     ),
     Topic(
         name="Local Hoops",
@@ -1870,6 +1911,7 @@ TOPICS = (
         per_feed_max=5,
         include=LOCAL_HOOPS,
         exclude=r"(?i)^Photos:|football|baseball|softball|volleyball|soccer|wrestl",
+        ai_summaries=False,  # every link is a Google News redirect, which can't be read
     ),
     Topic(
         name="EV / Solar",
@@ -2013,14 +2055,17 @@ async def render_topic(topic: Topic, buffer=None):
         buffer.write(f"--No stories in the last {topic.max_age_days} days | color=gray\n")
         return
 
+    ai = await article_summaries((item.link, item.title) for item in items) if topic.ai_summaries else {}
     # A summary the feed cut short ("…the FAA and Japanese CAA...", OPSGROUP) counts as missing
     previews = await fetch_previews(
         item.link for item in items
-        if len(item.summary) < PREVIEW_SHORT_SUMMARY or item.summary.endswith(('...', '…'))
+        if item.link not in ai
+        and (len(item.summary) < PREVIEW_SHORT_SUMMARY or item.summary.endswith(('...', '…')))
     )
     for item in items:
         summary = max((item.summary, previews.get(item.link, '')), key=len)
-        buffer.write(format_headline(item.title, item.link, tags=[item.tag], summary=summary or None))
+        buffer.write(format_headline(item.title, item.link, tags=[item.tag], summary=summary or None,
+                                     ai_summary=ai.get(item.link)))
 
 
 async def main():

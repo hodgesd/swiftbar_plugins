@@ -8,6 +8,8 @@ import importlib.util
 from pathlib import Path
 
 import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestServer
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -87,3 +89,52 @@ def test_lobsters_rows_show_the_shared_summary_and_fall_back_to_the_preview(
     assert 'tooltip="First \\"point\\".\\n\\nA \\| caveat."' in out
     assert 'tooltip="The article\'s own description."' in out
     assert dn.get_cached_summary("lobsters-abc123")  # still there off the tailnet
+
+
+def test_article_summaries_ask_only_for_readable_uncached_stories(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    asked: list = []
+
+    async def articles(request):
+        asked.append((await request.json())["articles"])
+        return web.json_response({"https://example.com/a": {"summary": "What A says.\n\nA caveat."}})
+
+    async def run() -> tuple:
+        app = web.Application()
+        app.router.add_post("/articles", articles)
+        async with TestServer(app) as server:
+            base_url = str(server.make_url("/")).rstrip("/")
+            monkeypatch.setattr(dn, "summary_config", lambda: {"summary_service_url": base_url})
+            first = await dn.article_summaries([("https://example.com/a", "A"), ("https://example.com/b", "B"),
+                                                ("https://news.google.com/rss/articles/x", "Redirect")])
+        # The service is gone now, as it is off the tailnet: the cached one still shows
+        return first, await dn.article_summaries([("https://example.com/a", "A"), ("https://example.com/b", "B")])
+
+    monkeypatch.setattr(dn, "CACHE_DIR", str(tmp_path))
+    first, offline = asyncio.run(run())
+    assert first == offline == {"https://example.com/a": "What A says.\n\nA caveat."}
+    assert asked == [[{"url": "https://example.com/a", "title": "A"}, {"url": "https://example.com/b", "title": "B"}]]
+
+
+def test_topic_rows_show_the_ai_summary_and_fall_back_to_the_preview(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = dn.time.time()
+
+    def feed(url):
+        return [(now, name, "", f"https://example.com/{name}") for name in ("one", "two")]
+
+    async def ai(articles):
+        assert list(articles) == [("https://example.com/one", "one"), ("https://example.com/two", "two")]
+        return {"https://example.com/one": "Gist.\n\nCaveat."}
+
+    async def previews(urls):
+        assert list(urls) == ["https://example.com/two"]  # no page fetch for a summarised story
+        return {"https://example.com/two": "The page's own description."}
+
+    monkeypatch.setattr(dn, "parse_topic_feed", feed)
+    monkeypatch.setattr(dn, "article_summaries", ai)
+    monkeypatch.setattr(dn, "fetch_previews", previews)
+    topic = dn.Topic("T", "https://example.com", "star", "#000000,#ffffff", (("https://example.com/feed", "X"),))
+    buffer = dn.StringIO()
+    asyncio.run(dn.render_topic(topic, buffer))
+    assert 'tooltip="Gist.\\n\\nCaveat."' in buffer.getvalue()
+    assert 'tooltip="The page\'s own description."' in buffer.getvalue()
