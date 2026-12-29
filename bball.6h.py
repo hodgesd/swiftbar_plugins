@@ -9,7 +9,7 @@
 # ///
 
 # <swiftbar.title>Local Basketball</swiftbar.title>
-# <swiftbar.version>v4.12</swiftbar.version>
+# <swiftbar.version>v4.13</swiftbar.version>
 # <swiftbar.author>Derrick Hodges</swiftbar.author>
 # <swiftbar.author.github>hodgesd</swiftbar.author.github>
 # <swiftbar.desc>Home games, records and rankings for local high school, JUCO, D1, D2, D3 and NAIA basketball. Teams configurable via ~/.config/swiftbar-plugins/bball.json</swiftbar.desc>
@@ -129,6 +129,27 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "arenas": [
         {"name": "Chaifetz Arena", "espn_id": 1947},
         {"name": "Enterprise Center", "espn_id": 1839},
+    ],
+    # Ranked high school players, starred next to their team on upcoming games. Kept by hand:
+    # the free lists are short and change a few times a year. List a player only for a published
+    # rank, a named top-50 spot or a Division I commitment, best first within a school.
+    # "school" is the name MaxPreps prints (--check reports one that matches nothing); "rank" is
+    # text with its source, never compared across sources, and is within the player's class.
+    "players_checked": "2026-12-29",
+    "players": [
+        {"name": "J'Dyn Lloyd", "school": "Belleville West", "class": 2027,
+         "rank": "IL #3, US #295 (247Sports)", "commit": "Missouri State"},
+        {"name": "Emurion Jackson", "school": "East St. Louis", "class": 2029, "rank": "IL #3 (Prep Hoops)"},
+        {"name": "Phillip Jones", "school": "East St. Louis", "class": 2027, "rank": "IL top 50, all classes (Sun-Times)"},
+        {"name": "Ryan Howard", "school": "Alton", "class": 2027, "rank": "IL #10 (Sun-Times)", "commit": "SIUE"},
+        {"name": "Gavin Rahm", "school": "Wesclin", "class": 2027, "rank": "IL top 50, all classes (Sun-Times)"},
+        {"name": "Brady Pettigrew", "school": "Bolingbrook", "class": 2028, "rank": "IL #1, US #12 (247Sports)"},
+        {"name": "Darrius Hawkins Jr.", "school": "Homewood-Flossmoor", "class": 2028,
+         "rank": "IL top 50, all classes (Sun-Times)"},
+        {"name": "Jaylan Mitchell", "school": "Vashon", "class": 2027, "rank": "MO #5, US #123 (247Sports)"},
+        {"name": "Jimmy McKinney III", "school": "Vashon", "class": 2027, "rank": "MO #8, US #141 (247Sports)"},
+        {"name": "Leon Powell Jr.", "school": "Vashon", "class": 2027, "rank": "MO #13, US #280 (247Sports)"},
+        {"name": "Keller Daugherty", "school": "Lee's Summit", "class": 2027, "rank": "MO #2, US #92 (247Sports)"},
     ],
     "max_past_games": 2,
     "next_up_count": 5,
@@ -1356,6 +1377,45 @@ def game_label(g: Game) -> str:
     return label
 
 
+def players_at(s: School, school_name: str, players: list[dict]) -> list[dict]:
+    """The listed players of `school_name`, a team in one of `s`'s games. Only high school games
+    have any, so a college never picks up a same-named school's players. Graduates drop out."""
+    if "maxpreps.com" not in s.key:
+        return []
+    return [p for p in players if _team_key(p["school"]) == _team_key(school_name)
+            and p["class"] > season_start_year()]
+
+
+def star_tag(stars: list[dict]) -> str:
+    """What follows a team's name, " (★Jackson, Jones)": two surnames at most, then "+1"."""
+    if not stars:
+        return ""
+    names = [re.sub(r"\s+(Jr\.?|Sr\.?|II|III|IV)$", "", p["name"]).split()[-1] for p in stars]
+    more = f" +{len(names) - 2}" if len(names) > 2 else ""
+    return f" (★{', '.join(names[:2])}{more})"
+
+
+def player_text(p: dict) -> str:
+    """One player as "J'Dyn Lloyd '27 · IL #3 (247Sports) · Missouri State commit"."""
+    commit = f"{p['commit']} commit" if p.get("commit") else ""
+    return " · ".join(x for x in (f"{p['name']} '{p['class'] % 100}", p.get("rank"), commit) if x)
+
+
+def star_tooltip(stars: list[dict]) -> str:
+    """A game row's tooltip parameter: every listed player on either team."""
+    text = "; ".join(f"{p['school']}: {player_text(p)}" for p in stars).replace('"', "'")
+    return f' tooltip="{text}"' if text else ""
+
+
+def unmatched_players(schools: list[School], players: list[dict]) -> list[str]:
+    """Players whose school is neither a tracked high school nor on one's schedule: usually a
+    misspelled "school"."""
+    hs = [s for s in schools if "maxpreps.com" in s.key]
+    known = {_team_key(n) for s in hs for n in (short_name(s), *(g.opponent for g in s.schedule))}
+    return [f"{p['name']}: no team or opponent is named {p['school']!r}"
+            for p in players if _team_key(p["school"]) not in known]
+
+
 def calendar_line(g: Game, school_name: str, depth: int, label: str, style: str = "") -> str:
     """The ⌥ alternate of a game row: hands Fantastical a natural-language sentence.
     SwiftBar swaps it in for the line printed just before it while Option is held, so it
@@ -1371,8 +1431,9 @@ def calendar_line(g: Game, school_name: str, depth: int, label: str, style: str 
             f"sfimage=calendar.badge.plus alternate=true terminal=false{style}")
 
 
-def print_game_line(g: Game, s: School, depth: int, rival: bool = False) -> None:
-    """A rival's games include away games, so they say "vs"/"at" and get no calendar line."""
+def print_game_line(g: Game, s: School, depth: int, rival: bool = False, players: list[dict] = ()) -> None:
+    """A rival's games include away games, so they say "vs"/"at" and get no calendar line.
+    Only the opponent is starred: the school's own players head its submenu."""
     t = today()
     prefix = "-" * depth
     label = game_label(g)
@@ -1385,11 +1446,13 @@ def print_game_line(g: Game, s: School, depth: int, rival: bool = False) -> None
         print(f'{prefix}{emoji} {g.date:%b %d}: {label}{res}{score} | href={g.game_url or s.url} size=11 color={COLOR_MUTED}')
         return
     when = f"@ {g.tipoff_time:%H%M}" if g.tipoff_time else "(TBD)"
+    stars = players_at(s, g.opponent, players)
+    label = label.replace(g.opponent, g.opponent + star_tag(stars), 1)
     msg = f"{format_relative_date(g.date)}: {label} {when}"
     is_today = g.date.date() == t
     md = f"**{msg}**" if is_today else msg
     color = f" color={COLOR_TODAY}" if is_today else ""
-    print(f'{prefix}{md} | href={g.game_url or s.url} md=true{color}')
+    print(f'{prefix}{md} | href={g.game_url or s.url} md=true{color}{star_tooltip(stars)}')
     if not rival:
         print(calendar_line(g, s.name or "", depth, md, f" md=true{color}"))
 
@@ -1403,6 +1466,8 @@ def print_section(schools: list[School], rank_scope: str, header: str, state: st
     for s in sort_schools(schools):
         line = school_line(s, rank_scope, state)
         print(f'{line} | href={s.url} font=Menlo-Bold tooltip="{school_tooltip(s, rank_scope)}"')
+        for p in players_at(s, short_name(s), cfg.get("players", [])):
+            print(f"--★ {player_text(p)} | size=12")
         games = sorted(listed_games(s), key=lambda g: g.date)
         upcoming = [g for g in games if g.date.date() >= t]
         past = [g for g in games if g.date.date() < t]
@@ -1413,7 +1478,7 @@ def print_section(schools: list[School], rank_scope: str, header: str, state: st
         elif recent:
             print(f"--Last home games | size=11 color=#666666")
         for g in recent + upcoming:
-            print_game_line(g, s, 2)
+            print_game_line(g, s, 2, players=cfg.get("players", []))
 
 
 def print_rivals(schools: list[School], state: str, cfg: dict) -> None:
@@ -1467,12 +1532,13 @@ def no_big_games_note(arena: list[School], cfg: dict) -> list[str]:
     return [f"No big games in St. Louis through {today() + timedelta(days=ARENA_SCAN_DAYS - 1):%b %-d}"]
 
 
-def print_next_up(schools: list[School], count: int, arena: list[School], rivals: list[School] = ()) -> None:
+def print_next_up(schools: list[School], count: int, arena: list[School], rivals: list[School] = (),
+                  players: list[dict] = ()) -> None:
     """The next `count` games, leaving out those already shown in BIG GAMES IN ST. LOUIS.
     Rivals never play here, but they rank an opponent: "#2 Vincennes University at SWIC"."""
     shown = {a.key.removeprefix("arena:") for a in arena}
     print_game_rows("NEXT UP", [(s, g) for s, g in upcoming_listed(schools) if espn_event_id(g) not in shown][:count],
-                    ranked=[*schools, *rivals])
+                    ranked=[*schools, *rivals], players=players)
 
 
 def rank_tag(s: School) -> str:
@@ -1490,10 +1556,11 @@ def ranked_name(name: str, s: School | None) -> str:
     return f"{tag} {name}" if tag else name
 
 
-def print_game_rows(header: str, pairs: list[tuple[School, Game]], ranked: list[School] = ()) -> None:
+def print_game_rows(header: str, pairs: list[tuple[School, Game]], ranked: list[School] = (),
+                    players: list[dict] = ()) -> None:
     """One Menlo row per game. Teams in `ranked` get their rank in front of their name, the
     opponent too when it is one of them (matched like the poll: "Vincennes University" is the
-    rival "Vincennes")."""
+    rival "Vincennes"). Either team's `players` are starred after its name."""
     if not pairs:
         return
     by_key = {_team_key(short_name(t)): t for t in ranked}
@@ -1501,8 +1568,9 @@ def print_game_rows(header: str, pairs: list[tuple[School, Game]], ranked: list[
     print(f"{header} | size=13 color={COLOR_MUTED}")
     for s, g in pairs:
         when = f"{g.tipoff_time:%H%M}" if g.tipoff_time else "TBD "
-        me = ranked_name(short_name(s), s if ranked else None)
-        opp = ranked_name(g.opponent, by_key.get(_team_key(rival_name(g.opponent))))
+        mine, theirs = players_at(s, short_name(s), players), players_at(s, g.opponent, players)
+        me = ranked_name(short_name(s), s if ranked else None) + star_tag(mine)
+        opp = ranked_name(g.opponent, by_key.get(_team_key(rival_name(g.opponent)))) + star_tag(theirs)
         if g.home_away == "Home":
             who = f"{opp} at {me}"
         else:
@@ -1511,7 +1579,7 @@ def print_game_rows(header: str, pairs: list[tuple[School, Game]], ranked: list[
             who += f" · {g.note}"
         is_today = g.date.date() == today()
         color = f" color={COLOR_TODAY}" if is_today else ""
-        print(f"{format_relative_date(g.date).ljust(8)} {when}  {who} | href={g.game_url or s.url} font=Menlo{color}")
+        print(f"{format_relative_date(g.date).ljust(8)} {when}  {who} | href={g.game_url or s.url} font=Menlo{color}{star_tooltip(theirs + mine)}")
         print(calendar_line(g, s.name or "", 0, f"{format_relative_date(g.date)} {when.strip()}  {who}", f" font=Menlo{color}"))
 
 
@@ -1744,7 +1812,7 @@ async def run_menu() -> None:
     print_title(with_arena_games(local, sections["arena"]), state, first_game)
     print_big_games(sections["arena"])
     if state == "in":
-        print_next_up(local, cfg["next_up_count"], sections["arena"], sections["rivals"])
+        print_next_up(local, cfg["next_up_count"], sections["arena"], sections["rivals"], cfg.get("players", []))
     else:
         print_openers(local, first_game)
     print_section(sections["il"], "IL", "ILLINOIS HIGH SCHOOLS", state, cfg)
@@ -1755,6 +1823,8 @@ async def run_menu() -> None:
     print_rivals(sections["rivals"], state, cfg)
     problems = [f"⚠️ {s.name or s.key}: {s.fetch_error}" for s in all_schools if s.fetch_error]
     has_upcoming = any(g.date.date() >= today() for s in local + sections["arena"] for g in listed_games(s))
+    if cfg.get("players"):   # an unstarred team may just have nobody listed, so say where stars come from
+        notes.append(f"★ = ranked player, from a hand-kept list checked {cfg.get('players_checked', '(no date)')}")
     print_footer(problems + notes + no_big_games_note(sections["arena"], cfg), calendar_hint=has_upcoming)
 
 
@@ -1787,7 +1857,7 @@ async def run_check() -> int:
     failures += bool(arena_error)
     print(f"{'FAIL' if arena_error else 'OK':6} St. Louis arenas: {sum(len(s.schedule) for s in arena)} games "
           f"in the next {ARENA_SCAN_DAYS} days {arena_error or ''}".rstrip())
-    for n in notes:
+    for n in notes + unmatched_players(local_schools(sections), cfg.get("players", [])):
         print(f"NOTE   {n}")
     state, first_game = menu_state(local_schools(sections), arena)
     print(f"season state: {state}" + (f", first game {first_game}" if first_game else ""))
