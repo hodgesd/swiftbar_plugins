@@ -9,7 +9,7 @@
 # ///
 
 # <swiftbar.title>Local Basketball</swiftbar.title>
-# <swiftbar.version>v4.8</swiftbar.version>
+# <swiftbar.version>v4.9</swiftbar.version>
 # <swiftbar.author>Derrick Hodges</swiftbar.author>
 # <swiftbar.author.github>hodgesd</swiftbar.author.github>
 # <swiftbar.desc>Home games, records and rankings for local high school, JUCO, D1, D2, D3 and NAIA basketball. Teams configurable via ~/.config/swiftbar-plugins/bball.json</swiftbar.desc>
@@ -34,12 +34,16 @@ Sources
                     for rank and results only: their games never reach NEXT UP or the title
   D2 / D3 / NAIA    each school's own Sidearm athletics site (schedule page rows and the
                     "Overall" record in its header); ESPN does not carry these teams
+  St. Louis arenas  ESPN's daily Division I scoreboards for the next 60 days, filtered to the
+                    "arenas" venues, so a game between two untracked teams is still found
   NJCAA DI poll     NJCAA public GraphQL API (publishedPolls)
 
 Config (optional)   ~/.config/swiftbar-plugins/bball.json — every key has a default; see
                     DEFAULT_CONFIG. Edit it to add or drop teams without a redeploy.
 Cache               ~/.cache/swiftbar-plugins/bball_cache.json — last good data per team,
                     shown (marked stale) when a source fails.
+                    bball_arenas.json beside it holds the 60-day arena scan, redone once a
+                    day; other refreshes re-read only today's scoreboard.
 
 CLI
   ./bball.6h.py            SwiftBar output
@@ -80,6 +84,9 @@ CONFIG_PATH = Path(os.path.expanduser("~/.config/swiftbar-plugins/bball.json"))
 _XDG_CACHE = os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
 CACHE_FILE = Path(_XDG_CACHE) / "swiftbar-plugins" / "bball_cache.json"
 CACHE_MAX_AGE_DAYS = 14
+ARENA_CACHE_FILE = CACHE_FILE.with_name("bball_arenas.json")
+ARENA_SCAN_DAYS = 60
+ARENA_SCAN_MAX_AGE = timedelta(hours=20)   # under 24 so a 6-hourly plugin rescans daily
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "high_schools": [
@@ -114,6 +121,12 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "St. Louis", "Saint Louis", "St Louis", "Belleville", "O'Fallon", "Edwardsville",
         "Collinsville", "Mascoutah", "East St. Louis", "Alton", "Granite City", "St. Charles",
         "Lebanon, IL",
+    ],
+    # Every D1 game here is listed in BIG GAMES IN ST. LOUIS, whoever plays, except a tracked
+    # team's own home games. "espn_id" is the venue id in ESPN's scoreboard JSON.
+    "arenas": [
+        {"name": "Chaifetz Arena", "espn_id": 1947},
+        {"name": "Enterprise Center", "espn_id": 1839},
     ],
     "max_past_games": 2,
     "next_up_count": 5,
@@ -595,6 +608,14 @@ async def process_high_school(session: aiohttp.ClientSession, schedule_url: str,
 
 # --- ESPN (Division I) ---------------------------------------------------------------
 
+def espn_day_and_tipoff(ev: dict, comp: dict, start: datetime) -> tuple[date, Optional[datetime]]:
+    if comp.get("timeValid", ev.get("timeValid", True)):
+        local_start = to_local(start)
+        return local_start.date(), local_start
+    # ESPN stores TBD games at midnight Eastern; read the date in that zone.
+    return start.astimezone(EASTERN).date(), None
+
+
 def parse_espn_schedule(data: dict, team_id: str, local_cities: list[str]) -> tuple[list[Game], int]:
     """Pure parser for ESPN's team schedule JSON. Returns (games, events_seen)."""
     events = data.get("events") or []
@@ -608,13 +629,7 @@ def parse_espn_schedule(data: dict, team_id: str, local_cities: list[str]) -> tu
             start = datetime.fromisoformat(ev["date"].replace("Z", "+00:00"))
         except (KeyError, IndexError, StopIteration, ValueError):
             continue
-        time_valid = comp.get("timeValid", ev.get("timeValid", True))
-        if time_valid:
-            local_start = to_local(start)
-            game_day, tipoff = local_start.date(), local_start
-        else:
-            # ESPN stores TBD games at midnight Eastern; read the date in that zone.
-            game_day, tipoff = start.astimezone(EASTERN).date(), None
+        game_day, tipoff = espn_day_and_tipoff(ev, comp, start)
         neutral = bool(comp.get("neutralSite"))
         ha = "Neutral" if neutral else ("Home" if me.get("homeAway") == "home" else "Away")
         venue_info = comp.get("venue") or {}
@@ -1173,6 +1188,122 @@ async def fetch_sidearm_last_season_record(session: aiohttp.ClientSession, entry
     return None if err else parse_sidearm_record(html)
 
 
+# --- ST. LOUIS ARENAS (any Division I teams) -----------------------------------------
+
+def parse_arena_games(data: dict, arenas: list[dict], tracked_ids: set[str]) -> list[School]:
+    """Games at the configured arenas on one ESPN scoreboard, minus tracked teams' own home
+    games (their sections list those). Each game is a one-game School named for the visitor,
+    so the NEXT UP, --today and --week code can use it unchanged."""
+    venue_ids = {str(a["espn_id"]) for a in arenas}
+    out: list[School] = []
+    for ev in data.get("events") or []:
+        try:
+            comp = ev["competitions"][0]
+            venue = comp.get("venue") or {}
+            if str(venue.get("id")) not in venue_ids:
+                continue
+            home = next(c for c in comp["competitors"] if c["homeAway"] == "home")
+            away = next(c for c in comp["competitors"] if c["homeAway"] == "away")
+            if not comp.get("neutralSite") and str(home["team"]["id"]) in tracked_ids:
+                continue
+            status = (comp.get("status") or {}).get("type") or {}
+            if status.get("name") in ("STATUS_CANCELED", "STATUS_POSTPONED"):
+                continue
+            start = datetime.fromisoformat(ev["date"].replace("Z", "+00:00"))
+            event_id = str(ev["id"])
+        except (KeyError, IndexError, StopIteration, ValueError):
+            continue
+
+        def label(c: dict) -> str:
+            rank = (c.get("curatedRank") or {}).get("current") or 99   # 99 = unranked
+            name = c["team"].get("shortDisplayName") or c["team"].get("displayName", "?")
+            return f"#{rank} {name}" if rank <= 25 else name
+
+        game_day, tipoff = espn_day_and_tipoff(ev, comp, start)
+        result = score = None
+        if status.get("completed"):
+            score = f"{away.get('score')}-{home.get('score')}"
+            result = "W" if away.get("winner") else "L"
+        url = f"https://www.espn.com/mens-college-basketball/game/_/gameId/{event_id}"
+        name = label(away)
+        out.append(School(key=f"arena:{event_id}", url=url, name=name, short=name, schedule=[Game(
+            date=datetime.combine(game_day, datetime.min.time()), home_away="Neutral", opponent=label(home),
+            tipoff_time=tipoff, game_url=url, result=result, score=score, venue=venue.get("fullName"))]))
+    return out
+
+
+def load_arena_cache(settings: list) -> tuple[dict[str, list[School]], bool]:
+    """({scoreboard day: games}, whether the scan is recent enough to skip a rescan).
+    A changed `settings` (arenas or tracked teams) discards the cache."""
+    if os.environ.get("BBALL_NO_CACHE"):
+        return {}, False
+    try:
+        payload = json.loads(ARENA_CACHE_FILE.read_text())
+        if payload["settings"] != settings:
+            return {}, False
+        days = {d: [school_from_dict(s) for s in games] for d, games in payload["days"].items()}
+        age = now_local() - datetime.fromisoformat(payload["scanned"])
+        return days, timedelta(0) <= age < ARENA_SCAN_MAX_AGE
+    except Exception:
+        return {}, False
+
+
+def save_arena_cache(days: dict[str, list[School]], settings: list) -> None:
+    try:
+        ARENA_CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        ARENA_CACHE_FILE.write_text(json.dumps({
+            "scanned": now_local().isoformat(), "settings": settings,
+            "days": {d: [school_to_dict(s) for s in games] for d, games in days.items()}}))
+    except Exception:
+        pass
+
+
+async def process_arenas(session: aiohttp.ClientSession, cfg: dict, rescan: bool = False) -> list[School]:
+    """Arena games for the next ARENA_SCAN_DAYS, one School each. The full scan runs once a
+    day; in between, only today's scoreboard is re-read, for tipoff changes and finals. Days
+    that fail keep their cached games, add an "arenas" entry carrying the error, and leave
+    the cache unsaved so the next refresh retries.
+
+    One request per day on purpose: ESPN has no venue filter, rejects date ranges, and
+    silently cuts a whole-month request off at 1000 games."""
+    arenas = cfg.get("arenas") or []
+    if not arenas:
+        return []
+    tracked_ids = {str(c["espn_id"]) for c in cfg["colleges"]}
+    settings = [arenas, sorted(tracked_ids)]
+    cached, fresh = load_arena_cache(settings)
+    scan = rescan or not fresh
+    days = [f"{today() + timedelta(days=i):%Y%m%d}" for i in range(ARENA_SCAN_DAYS)]
+    by_day = {d: cached.get(d, []) for d in days}
+    wanted = days if scan else days[:1]
+    results = await asyncio.gather(*(
+        fetch(session, f"{ESPN_API}/scoreboard?groups=50&limit=1000&dates={d}", want_json=True) for d in wanted))
+    errors: list[str] = []
+    for d, (data, err) in zip(wanted, results):
+        if err or not isinstance(data, dict) or "events" not in data:
+            errors.append(err or "unexpected response")
+        else:
+            by_day[d] = parse_arena_games(data, arenas, tracked_ids)
+    if scan and not errors:
+        save_arena_cache(by_day, settings)
+    games = list({s.key: s for found in by_day.values() for s in found}.values())
+    if errors:
+        games.append(School(key="arenas", url="", name="St. Louis arenas",
+                            fetch_error=f"{len(errors)} of {len(wanted)} days failed ({errors[0]})"))
+    return games
+
+
+def espn_event_id(g: Game) -> Optional[str]:
+    m = re.search(r"/gameId/(\d+)", g.game_url or "")
+    return m.group(1) if m else None
+
+
+def with_arena_games(schools: list[School], arena: list[School]) -> list[School]:
+    """`schools` plus the arena games none of them already lists."""
+    listed = {espn_event_id(g) for s in schools for g in listed_games(s)}
+    return schools + [a for a in arena if a.key.removeprefix("arena:") not in listed]
+
+
 # --- SEASON STATE --------------------------------------------------------------------
 
 def listed_games(s: School) -> list[Game]:
@@ -1352,12 +1483,21 @@ def upcoming_listed(schools: list[School]) -> list[tuple[School, Game]]:
     return out
 
 
-def print_next_up(schools: list[School], count: int) -> None:
-    pairs = upcoming_listed(schools)[:count]
+def print_big_games(arena: list[School]) -> None:
+    print_game_rows("BIG GAMES IN ST. LOUIS", upcoming_listed(arena))
+
+
+def print_next_up(schools: list[School], count: int, arena: list[School]) -> None:
+    """The next `count` games, leaving out those already shown in BIG GAMES IN ST. LOUIS."""
+    shown = {a.key.removeprefix("arena:") for a in arena}
+    print_game_rows("NEXT UP", [(s, g) for s, g in upcoming_listed(schools) if espn_event_id(g) not in shown][:count])
+
+
+def print_game_rows(header: str, pairs: list[tuple[School, Game]]) -> None:
     if not pairs:
         return
     print("---")
-    print(f"NEXT UP | size=13 color={COLOR_MUTED}")
+    print(f"{header} | size=13 color={COLOR_MUTED}")
     for s, g in pairs:
         when = f"{g.tipoff_time:%H%M}" if g.tipoff_time else "TBD "
         if g.home_away == "Home":
@@ -1494,7 +1634,7 @@ def make_session() -> aiohttp.ClientSession:
     return aiohttp.ClientSession(connector=connector, timeout=aiohttp.ClientTimeout(total=FETCH_TIMEOUT_SECONDS))
 
 
-async def gather_all(cfg: dict) -> tuple[dict[str, list[School]], list[str]]:
+async def gather_all(cfg: dict, rescan_arenas: bool = False) -> tuple[dict[str, list[School]], list[str]]:
     """Fetch every source. Returns ({section: schools}, notes about rankings sources)."""
     notes: list[str] = []
     cc_cfg = cfg.get("community_colleges") or {}
@@ -1508,7 +1648,7 @@ async def gather_all(cfg: dict) -> tuple[dict[str, list[School]], list[str]]:
         if cc_cfg.get("vincennes", True):
             cc_tasks.append(process_vincennes(session))
         small_tasks = [process_small_college(session, e, cfg) for e in small_cfg]
-        hs, d1, cc, small, (net, net_note), (njcaa, njcaa_note), (records, d1_teams, rec_note) = await asyncio.gather(
+        hs, d1, cc, small, (net, net_note), (njcaa, njcaa_note), (records, d1_teams, rec_note), arena = await asyncio.gather(
             asyncio.gather(*hs_tasks, return_exceptions=True),
             asyncio.gather(*d1_tasks, return_exceptions=True),
             asyncio.gather(*cc_tasks, return_exceptions=True),
@@ -1516,6 +1656,7 @@ async def gather_all(cfg: dict) -> tuple[dict[str, list[School]], list[str]]:
             fetch_net_rankings(session),
             fetch_njcaa_rankings(session),
             fetch_region24(session),
+            process_arenas(session, cfg, rescan_arenas),   # last, so the teams' ESPN requests go first
         )
 
         def ok(results, keys):
@@ -1568,6 +1709,7 @@ async def gather_all(cfg: dict) -> tuple[dict[str, list[School]], list[str]]:
         "d1": d1,
         "small": small,
         "rivals": rivals,
+        "arena": arena,
     }
     return sections, notes
 
@@ -1583,8 +1725,9 @@ async def gather_cached(cfg: dict) -> tuple[dict[str, list[School]], list[str]]:
 
 
 def local_schools(sections: dict[str, list[School]]) -> list[School]:
-    """Every tracked team except the Region 24 rivals, which are watched, not visited."""
-    return [s for name, group in sections.items() if name != "rivals" for s in group]
+    """Every tracked team except the Region 24 rivals, which are watched, not visited.
+    Arena games are not teams; with_arena_games adds them where they belong."""
+    return [s for name, group in sections.items() if name not in ("rivals", "arena") for s in group]
 
 
 async def run_menu() -> None:
@@ -1594,10 +1737,13 @@ async def run_menu() -> None:
     local = local_schools(sections)
 
     state, first_game = season_state(local)
+    if season_state(sections["arena"])[0] == "in":   # e.g. a March tournament after the last home game
+        state = "in"
 
-    print_title(local, state, first_game)
+    print_title(with_arena_games(local, sections["arena"]), state, first_game)
+    print_big_games(sections["arena"])
     if state == "in":
-        print_next_up(local, cfg["next_up_count"])
+        print_next_up(local, cfg["next_up_count"], sections["arena"])
     else:
         print_openers(local, first_game)
     print_section(sections["il"], "IL", "ILLINOIS HIGH SCHOOLS", state, cfg)
@@ -1607,23 +1753,24 @@ async def run_menu() -> None:
     print_section(sections["small"], "", "DIVISION II · III · NAIA", state, cfg)
     print_rivals(sections["rivals"], state, cfg)
     problems = [f"⚠️ {s.name or s.key}: {s.fetch_error}" for s in all_schools if s.fetch_error]
-    has_upcoming = any(g.date.date() >= today() for s in local for g in listed_games(s))
+    has_upcoming = any(g.date.date() >= today() for s in local + sections["arena"] for g in listed_games(s))
     print_footer(problems + notes, calendar_hint=has_upcoming)
 
 
 async def run_today() -> None:
     sections, _ = await gather_cached(load_config())
-    print(today_text(local_schools(sections)))
+    print(today_text(with_arena_games(local_schools(sections), sections["arena"])))
 
 
 async def run_week() -> None:
     sections, _ = await gather_cached(load_config())
-    print(week_text(local_schools(sections)))
+    print(week_text(with_arena_games(local_schools(sections), sections["arena"])))
 
 
 async def run_check() -> int:
     cfg = load_config()
-    sections, notes = await gather_all(cfg)
+    sections, notes = await gather_all(cfg, rescan_arenas=True)
+    arena = sections.pop("arena")
     failures = 0
     print(f"{'STATUS':6} {'TEAM':30} {'ROWS':>4} {'GAMES':>5} {'HOME':>4}  RECORD  RANK   DETAIL")
     for group in sections.values():
@@ -1635,6 +1782,10 @@ async def run_check() -> int:
             rank = f"NET {s.net_rank}" if s.net_rank else (f"#{s.ranking}" if s.ranking else "-")
             print(f"{status:6} {(s.name or s.key)[:30]:30} {s.rows_seen:4d} {s.rows_parsed:5d} {home:4d}  {(s.record or '-'):7} {rank:6} {problem or ''}")
             failures += bool(s.warning)
+    arena_error = next((s.fetch_error for s in arena if s.fetch_error), None)
+    failures += bool(arena_error)
+    print(f"{'FAIL' if arena_error else 'OK':6} St. Louis arenas: {sum(len(s.schedule) for s in arena)} games "
+          f"in the next {ARENA_SCAN_DAYS} days {arena_error or ''}".rstrip())
     for n in notes:
         print(f"NOTE   {n}")
     state, first_game = season_state([s for name, g in sections.items() if name != "rivals" for s in g])
