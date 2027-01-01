@@ -10,7 +10,7 @@
 # ///
 
 # <swiftbar.title>Combined Tech News</swiftbar.title>
-# <swiftbar.version>v3.14</swiftbar.version>
+# <swiftbar.version>v3.15</swiftbar.version>
 # <swiftbar.author>Derrick Hodges</swiftbar.author>
 # <swiftbar.author.github>hodgesd</swiftbar.author.github>
 # <swiftbar.desc>Combines STLToday, STL PR, BND, Techmeme, Lobste.rs, Hacker News, and the Illinois, Local & Agentic AI, Homelab/NixOS, NBA, Local Hoops, EV/Solar, Fitness 50+ and Business Aviation topics in one dropdown</swiftbar.desc>
@@ -1892,9 +1892,13 @@ TOPICS = (
             ("https://www.derekseaman.com/feed", "Seaman"),
             ("https://fzakaria.com/feed.xml", "Zakaria"),
             ("https://blog.thalheim.io/index.xml", "Mic92"),
+            ("https://nixcademy.com/feed.xml", "Nixcademy"),
+            ("https://michael.stapelberg.ch/feed.xml", "Stapelberg"),
             ("https://selfh.st/rss/", "selfh.st"),
             # Security advisories, releases and community projects, ~3 a week
             ("https://discourse.nixos.org/c/announcements/8.rss", "NixOS"),
+            # Nix posts shared from blogs not listed here, ~5 a week
+            ("https://discourse.nixos.org/c/links/12.rss", "Nix Links"),
         ),
         max_items=20,
         max_age_days=30,
