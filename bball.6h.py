@@ -9,7 +9,7 @@
 # ///
 
 # <swiftbar.title>Local Basketball</swiftbar.title>
-# <swiftbar.version>v4.14</swiftbar.version>
+# <swiftbar.version>v4.15</swiftbar.version>
 # <swiftbar.author>Derrick Hodges</swiftbar.author>
 # <swiftbar.author.github>hodgesd</swiftbar.author.github>
 # <swiftbar.desc>Home games, records and rankings for local high school, JUCO, D1, D2, D3 and NAIA basketball. Teams configurable via ~/.config/swiftbar-plugins/bball.json</swiftbar.desc>
@@ -34,7 +34,10 @@ Sources
                     (its web pages answer scripts with a bot challenge). Watched
                     for rank and results only: their games never reach NEXT UP or the title
   D2 / D3 / NAIA    each school's own Sidearm athletics site (schedule page rows and the
-                    "Overall" record in its header); ESPN does not carry these teams
+                    "Overall" record in its header); ESPN does not carry these teams.
+                    Ranks: the NABC poll on ncaa.com for D2; for D3 and NAIA the
+                    "#3 Basketball" a school puts in its own site menu, because
+                    d3hoops.com and naia.org answer scripts with a bot challenge
   St. Louis arenas  ESPN's daily Division I scoreboards for the next 60 days, filtered to the
                     "arenas" venues, so a game between two untracked teams is still found
   NJCAA DI poll     NJCAA public GraphQL API (publishedPolls)
@@ -108,10 +111,12 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # Vincennes is not local: it is watched in REGION 24 RIVALS for its rank and results.
     "community_colleges": {"swic": True, "vincennes": True},
     # Any school whose athletics site runs on Sidearm (the schedule lives at
-    # <base>/sports/mens-basketball/schedule/<season>). "level" is the tag shown in the menu.
+    # <base>/sports/mens-basketball/schedule/<season>). "level" is the tag shown in the menu;
+    # "poll_names" are other spellings the D2 poll may use for the school.
     "small_colleges": [
         {"name": "McKendree", "level": "D2", "base": "https://mckbearcats.com"},
-        {"name": "UMSL", "level": "D2", "base": "https://umsltritons.com"},
+        {"name": "UMSL", "level": "D2", "base": "https://umsltritons.com",
+         "poll_names": ["Missouri-St. Louis"]},
         {"name": "Maryville", "level": "D2", "base": "https://maryvillesaints.com"},
         {"name": "WashU", "level": "D3", "base": "https://washubears.com"},
         {"name": "Harris-Stowe", "level": "NAIA", "base": "https://hornetsathletics.com"},
@@ -167,6 +172,9 @@ SWIC_URL = "https://www.swic.edu/students/services/student-life/athletics/mens-b
 SIDEARM_SCHEDULE_PATH = "/sports/mens-basketball/schedule/{season}"
 REGION24_SCHEDULE_URL = "https://www.njcaaregion24.com/sports/mbkb/{season}/schedule"   # RSS: + "?print=rss"
 NCAA_NET_URL = "https://www.ncaa.com/rankings/basketball-men/d1/ncaa-mens-basketball-net-rankings"
+SMALL_COLLEGE_POLLS = {   # level: (poll name, page with the Top 25 table)
+    "D2": ("NABC", "https://www.ncaa.com/rankings/basketball-men/d2/nabc-coaches"),
+}
 ESPN_API = "https://site.api.espn.com/apis/site/v2/sports/basketball/mens-college-basketball"
 NJCAA_GRAPHQL_URL = "https://public-graphql-api.ardorsportshub.com/public/graphql"
 NJCAA_TENANT_ID = "404933495157163011"
@@ -214,9 +222,9 @@ class School:
     url: str
     name: Optional[str] = None
     short: Optional[str] = None            # "Belleville East", "Illinois"
-    level: Optional[str] = None            # "D2" | "D3" | "NAIA": shown where a rank would be
+    level: Optional[str] = None            # "D2" | "D3" | "NAIA": shown before the rank, if any
     record: Optional[str] = None
-    ranking: Optional[int] = None          # state rank (HS), AP rank (D1), poll rank (JUCO)
+    ranking: Optional[int] = None          # state rank (HS), AP rank (D1), poll rank (JUCO, D2, D3, NAIA)
     division_rank: str | None = None       # HS class rank as the menu shows it: "4A #20"
     net_rank: Optional[int] = None
     rankings_tooltip: Optional[str] = None
@@ -790,16 +798,16 @@ def parse_net_rankings(html: str) -> tuple[dict[str, int], Optional[date]]:
             tds = tr.find_all("td")
             if len(tds) >= 2 and tds[0].get_text(strip=True).isdigit():
                 result[tds[1].get_text(strip=True)] = int(tds[0].get_text(strip=True))
-    through = None
-    m = re.search(r"Through Games\s+([A-Za-z]+)\.?\s+(\d{1,2}),?\s+(\d{4})", soup.get_text())
-    if m:
-        for fmt in ("%b %d %Y", "%B %d %Y"):
-            try:
-                through = datetime.strptime(f"{m.group(1)[:3] if fmt == '%b %d %Y' else m.group(1)} {m.group(2)} {m.group(3)}", fmt).date()
-                break
-            except ValueError:
-                continue
-    return result, through
+    return result, date_after(r"Through Games", soup.get_text(" "))
+
+
+def date_after(label: str, text: str) -> Optional[date]:
+    """The date printed after `label` (a regex): "Through Games DEC. 20, 2026"."""
+    m = re.search(label + r"\s+([A-Za-z]{3})[a-z]*\.?\s+(\d{1,2}),?\s+(\d{4})", text, re.I)
+    try:
+        return datetime.strptime(" ".join(m.groups()), "%b %d %Y").date() if m else None
+    except ValueError:
+        return None
 
 
 def net_rank_for(net_name: Optional[str], rankings: dict[str, int]) -> Optional[int]:
@@ -1019,6 +1027,48 @@ async def process_swic(session: aiohttp.ClientSession) -> School:
     return school
 
 
+# --- D2 POLL ---------------------------------------------------------------------------
+
+def parse_poll_table(html: str) -> tuple[dict[str, int], Optional[date]]:
+    """({school: rank}, poll date if shown) from an ncaa.com Top 25 page.
+    Votes and state are cut from the name: "Gannon, Pa. (15 first place votes)" -> "Gannon"."""
+    soup = soup_of(html)
+    ranks: dict[str, int] = {}
+    for table in soup.find_all("table"):
+        rank_col = name_col = None
+        for tr in table.find_all("tr"):
+            cells = [c.get_text(" ", strip=True) for c in tr.find_all(["td", "th"])]
+            if rank_col is None:
+                heads = [c.upper() for c in cells]
+                name_col = next((i for i, h in enumerate(heads) if h.startswith("INSTITUTION")), None)
+                rank_col = heads.index("RANK") if "RANK" in heads and name_col is not None else None
+            elif len(cells) > max(rank_col, name_col) and cells[rank_col].isdigit():
+                name = re.sub(r"\s*\(.*?\)", "", cells[name_col])
+                ranks.setdefault(re.sub(r",[^,]*$", "", name).strip(), int(cells[rank_col]))
+        if ranks:
+            break
+    return ranks, date_after(r"Through Games", soup.get_text(" "))
+
+
+async def fetch_small_college_poll(session: aiohttp.ClientSession, level: str) -> tuple[dict[str, int], Optional[str]]:
+    """The level's Top 25; empty (with a reason) when unreadable or still last season's."""
+    label, url = SMALL_COLLEGE_POLLS[level]
+    html, err = await fetch(session, url)
+    if err:
+        return {}, f"{level} poll: {err}"
+    ranks, polled = parse_poll_table(html)
+    if not ranks:
+        return {}, f"{level} poll: no table"
+    if polled and polled < date(season_start_year(), 10, 1):
+        return {}, f"{level} poll: last season's ({polled:%b %d})"
+    return ranks, None
+
+
+def small_college_rank(entry: dict, ranks: dict[str, int]) -> Optional[int]:
+    names = [entry.get("name") or "", *(entry.get("poll_names") or [])]
+    return next((r for r in (poll_rank(n, ranks) for n in names if n) if r), None)
+
+
 # --- SIDEARM (Division II, Division III, NAIA) ----------------------------------------
 
 MONTHS = {m: i for i, m in enumerate(
@@ -1056,6 +1106,16 @@ def parse_sidearm_record(html_or_soup: Any) -> Optional[str]:
     block = soup.select_one(".sidearm-schedule-record")
     m = re.search(r"Overall\s+(\d+-\d+)", block.get_text(" ", strip=True)) if block else None
     return m.group(1) if m else None
+
+
+def parse_sidearm_site_rank(soup: BeautifulSoup) -> Optional[int]:
+    """The men's rank a school puts in its site menu: "#3 Basketball" -> 3. With two polls
+    ("#19/20 Basketball") it is the first."""
+    for a in soup.select('a[href$="/sports/mens-basketball"]'):
+        m = re.match(r"(?:#|No\.)\s*(\d{1,2})\b", a.get_text(" ", strip=True))
+        if m:
+            return int(m.group(1))
+    return None
 
 
 def parse_sidearm_schedule(html: str, schedule_url: str, local_cities: list[str]) -> School:
@@ -1132,6 +1192,8 @@ def parse_sidearm_schedule(html: str, schedule_url: str, local_cities: list[str]
             local=ha != "Neutral" or is_local_venue(location, local_cities),
         ))
     school.schedule, school.rows_seen, school.rows_parsed = games, len(rows), len(games)
+    if any(g.result and not g.note for g in games):   # before that it may be last season's
+        school.ranking = parse_sidearm_site_rank(soup)
     return school
 
 
@@ -1340,10 +1402,11 @@ def school_line(s: School, rank_scope: str, state: str = "in") -> str:
                     f"[{rank_scope} #{s.ranking}]" if s.ranking else "[  -  ]").ljust(10)
         name_col = (s.name or "Unknown").ljust(24)
         text = f"{warn}{rank_col} {name_col} {rec.ljust(6)} {streak_txt.ljust(4)} {dot}"
-    else:            # colleges: NET (D1) or poll (JUCO) rank
+    else:            # colleges: NET (D1) or poll rank, after the level if it has one: "[D3 #3]"
         r = s.net_rank or s.ranking
-        rank_col = (f"[# {r}]" if r else f"[{s.level}]" if s.level else "[  -  ]").ljust(8)
-        name_col = (s.name or "Unknown").ljust(28)
+        rank_col = (f"[{rank_tag(s)}]" if r and s.level else f"[# {r}]" if r else
+                    f"[{s.level}]" if s.level else "[  -  ]").ljust(11)
+        name_col = (s.name or "Unknown").ljust(25)
         text = f"{warn}{rank_col}{name_col} {rec.ljust(6)} {streak_txt.ljust(4)} {dot}"
     return text.rstrip()
 
@@ -1356,7 +1419,10 @@ def school_tooltip(s: School, rank_scope: str) -> str:
         if s.net_rank:
             parts.append(f"NET #{s.net_rank}")
         if s.ranking:
-            parts.append(f"{'AP' if s.key.startswith('espn:') else 'NJCAA'} #{s.ranking}")
+            source = ("AP" if s.key.startswith("espn:") else "NJCAA" if not s.level else
+                      f"{SMALL_COLLEGE_POLLS[s.level][0]} poll" if s.level in SMALL_COLLEGE_POLLS else
+                      "On the school's site:")
+            parts.append(f"{source} #{s.ranking}")
     if s.stale_since:
         parts.append(f"Showing cached data from {s.stale_since:%b %d %H:%M}")
     elif s.last_successful_update:
@@ -1548,12 +1614,12 @@ def print_next_up(schools: list[School], count: int, arena: list[School], rivals
 
 def rank_tag(s: School) -> str:
     """The rank a school's section row shows, as a name prefix: "4A #20" (high school class
-    rank), "#12" (NET, else AP, for D1; NJCAA poll for JUCO), or "" when it has none.
+    rank), "#12" (NET, else AP, for D1; NJCAA poll for JUCO), "D3 #3" (D2, D3 and NAIA polls), or "" when it has none.
     A high school's state rank is left out: "#394" in front of a name reads like a top 25."""
     if s.division_rank:
         return s.division_rank
     r = None if "maxpreps.com" in s.key else s.net_rank or s.ranking
-    return f"#{r}" if r else ""
+    return (f"{s.level} " if s.level else "") + f"#{r}" if r else ""
 
 
 def ranked_name(name: str, s: School | None) -> str:
@@ -1734,6 +1800,9 @@ async def gather_all(cfg: dict, rescan_arenas: bool = False) -> tuple[dict[str, 
             fetch_njcaa_rankings(session),
             fetch_region24(session),
         )
+        # One request per level that has a team configured.
+        levels = [lv for lv in SMALL_COLLEGE_POLLS if any(e.get("level") == lv for e in small_cfg)]
+        polls = dict(zip(levels, await asyncio.gather(*(fetch_small_college_poll(session, lv) for lv in levels))))
         # Not in the gather above: the teams' ESPN requests would hold the connections it needs.
         arena = await process_arenas(session, cfg, rescan_arenas)
 
@@ -1759,10 +1828,13 @@ async def gather_all(cfg: dict, rescan_arenas: bool = False) -> tuple[dict[str, 
 
         for s, c in zip(d1, cfg["colleges"]):
             s.net_rank = net_rank_for(c.get("net_name"), net)
+        for s, e in zip(small, small_cfg):
+            if s.level in polls:   # D3 and NAIA keep the rank from their own site
+                s.ranking = small_college_rank(e, polls[s.level][0])
         for s in cc + rivals:
             s.ranking = poll_rank(region24_team(s), njcaa)
             s.record = games_record(region.get(region24_team(s), []))
-        for n in (net_note, njcaa_note, region_err and f"Region 24: {region_err}"):
+        for n in (net_note, njcaa_note, *(note for _, note in polls.values()), region_err and f"Region 24: {region_err}"):
             if n:
                 notes.append(n)
 

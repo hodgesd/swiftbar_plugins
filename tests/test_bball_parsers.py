@@ -2,6 +2,7 @@
 
 Run:  uv run --with pytest --with aiohttp --with beautifulsoup4 --with truststore pytest tests/
 """
+import asyncio
 import importlib.util
 import json
 import os
@@ -368,9 +369,56 @@ def test_small_college_key_url_and_menu_tag():
     mk = lambda name, level: bb.School(key=name, url="", name=name, level=level, record="3-1")
     order = [s.name for s in bb.sort_schools([mk("WashU", "D3"), mk("Missouri Baptist", "NAIA"), mk("UMSL", "D2"), mk("McKendree", "D2")])]
     assert order == ["McKendree", "UMSL", "WashU", "Missouri Baptist"]
-    assert bb.school_line(mk("WashU", "D3"), "").startswith("[D3]    WashU")
-    assert bb.school_line(bb.School(key="k", url="", name="Illinois"), "").startswith("[  -  ] Illinois")
+    assert bb.school_line(mk("WashU", "D3"), "").startswith("[D3]       WashU")
+    assert bb.school_line(bb.School(key="k", url="", name="Illinois"), "").startswith("[  -  ]    Illinois")
     assert {e["level"] for e in bb.DEFAULT_CONFIG["small_colleges"]} == {"D2", "D3", "NAIA"}
+
+
+def test_small_college_poll_tables():
+    d2, through = bb.parse_poll_table(read("poll_nabc_d2.html"))
+    assert through == date(2026, 12, 20) and len(d2) == 25
+    assert (d2["Gannon"], d2["Nova Southeastern"], d2["DBU"], d2["Rollins"]) == (1, 4, 12, 25)
+    assert bb.parse_poll_table("<html></html>") == ({}, None)
+
+
+def test_small_college_rank_tries_the_polls_spellings():
+    umsl = next(e for e in bb.DEFAULT_CONFIG["small_colleges"] if e["name"] == "UMSL")
+    assert bb.small_college_rank(umsl, {"Missouri\u2013St. Louis": 8}) == 8
+    assert bb.small_college_rank(umsl, {"Missouri Western": 11}) is None
+
+
+def test_last_seasons_poll_is_dropped(monkeypatch):
+    async def page(session, url, **kw):
+        return read("poll_nabc_d2.html"), None
+    monkeypatch.setattr(bb, "fetch", page)
+    monkeypatch.setenv("BBALL_FAKE_TODAY", "2027-01-01")
+    ranks, note = asyncio.run(bb.fetch_small_college_poll(None, "D2"))
+    assert ranks["Rollins"] == 25 and note is None
+    monkeypatch.setenv("BBALL_FAKE_TODAY", "2027-11-10")
+    assert asyncio.run(bb.fetch_small_college_poll(None, "D2")) == ({}, "D2 poll: last season's (Dec 20)")
+
+
+def test_site_menu_rank_and_how_it_is_shown():
+    rank = lambda nav: bb.parse_sidearm_site_rank(bb.soup_of(nav))
+    women = '<a href="/sports/womens-basketball">#19/20 Basketball</a>'
+    assert rank(women + '<a href="/sports/mens-basketball">#3 Basketball</a>') == 3
+    assert rank('<a href="/sports/mens-basketball">#12/9 Basketball</a>') == 12
+    assert rank(women + '<a href="/sports/mens-basketball">Basketball</a>') is None
+    washu = bb.School(key="w", url="", name="WashU", level="D3", ranking=3, record="9-0")
+    plain = bb.School(key="p", url="", name="WashU", level="D3", record="9-0")
+    assert bb.rank_tag(washu) == "D3 #3" and bb.rank_tag(plain) == ""
+    assert bb.school_line(washu, "").startswith("[D3 #3]    WashU")
+    assert bb.school_line(washu, "").index("(") == bb.school_line(plain, "").index("(")
+    assert "On the school's site: #3" in bb.school_tooltip(washu, "")
+    assert "NABC poll #25" in bb.school_tooltip(bb.replace(washu, level="D2", ranking=25), "")
+
+
+def test_site_rank_waits_for_a_result():
+    nav = '<a href="/sports/mens-basketball">#3 Basketball</a>'
+    page = read("sidearm_mckendree_25-26.html")
+    assert bb.parse_sidearm_schedule(nav + page, SIDEARM_URL, CITIES).ranking == 3
+    unplayed = page.replace("sidearm-schedule-game-completed", "")
+    assert bb.parse_sidearm_schedule(nav + unplayed, SIDEARM_URL, CITIES).ranking is None
 
 
 # --- season state / display helpers -----------------------------------------------------
