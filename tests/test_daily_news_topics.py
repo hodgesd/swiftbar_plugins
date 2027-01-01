@@ -3,9 +3,11 @@
 Run:  uv run --with pytest --with aiohttp --with beautifulsoup4 --with feedparser \
         --with requests pytest tests/test_daily_news_topics.py
 """
+import asyncio
 import importlib.util
 import re
 import time
+from io import StringIO
 from pathlib import Path
 
 import feedparser
@@ -110,3 +112,45 @@ def test_local_hoops_keeps_local_recruiting_titles():
         assert re.search(hoops.include, title), title
     for title in LOCAL_HOOPS_DROPPED:
         assert not re.search(hoops.include, title), title
+
+
+# Real titles from December 2026
+FLAVIO_KEPT = [
+    "How to give a coding agent its own Mac with Tart",
+    "The complete Tailscale tutorial",
+    "A deep dive into Qwen4-35B-A3B",
+    "Which local AI models can I run with 16, 32, 48 or 64 GB of RAM?",
+    "Good sandboxes beat polite prompts",
+]
+FLAVIO_DROPPED = [
+    "Why bosses ask for initiative and then hate the result",                      # an essay
+    "Linux commands: rsync",
+    "Google AI Studio Build: 50 million apps and how it fits with coding agents",  # Google product
+    "T3 Code commands and keyboard shortcuts cheat sheet",
+]
+
+
+def test_feed_include_filters_only_its_own_feed(monkeypatch):
+    now = time.time()
+    feeds = {
+        "filtered": [(now - i, title, "", f"https://a.example/{i}")
+                     for i, title in enumerate(FLAVIO_DROPPED + FLAVIO_KEPT)],
+        "plain": [(now - 100, FLAVIO_DROPPED[0] + " (elsewhere)", "", "https://b.example/1")],
+    }
+
+    async def no_previews(links):
+        return {}
+
+    monkeypatch.setattr(dn, "parse_topic_feed", feeds.__getitem__)
+    monkeypatch.setattr(dn, "fetch_previews", no_previews)
+    topic = dn.Topic(name="Test", home_url="https://a.example", symbol="star", color="#000,#fff",
+                     feeds=(("filtered", "A", len(FLAVIO_KEPT), dn.FLAVIO_TITLES), ("plain", "B")),
+                     ai_summaries=False)
+    buffer = StringIO()
+    asyncio.run(dn.render_topic(topic, buffer))
+    output = buffer.getvalue()
+    for title in FLAVIO_KEPT:
+        assert title in output, title
+    for title in FLAVIO_DROPPED[1:]:
+        assert title not in output, title
+    assert output.count(FLAVIO_DROPPED[0]) == output.count(FLAVIO_DROPPED[0] + " (elsewhere)") > 0

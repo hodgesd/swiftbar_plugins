@@ -10,7 +10,7 @@
 # ///
 
 # <swiftbar.title>Combined Tech News</swiftbar.title>
-# <swiftbar.version>v3.14</swiftbar.version>
+# <swiftbar.version>v3.16</swiftbar.version>
 # <swiftbar.author>Derrick Hodges</swiftbar.author>
 # <swiftbar.author.github>hodgesd</swiftbar.author.github>
 # <swiftbar.desc>Combines STLToday, STL PR, BND, Techmeme, Lobste.rs, Hacker News, and the Illinois, Local & Agentic AI, Homelab/NixOS, NBA, Local Hoops, EV/Solar, Fitness 50+ and Business Aviation topics in one dropdown</swiftbar.desc>
@@ -1788,7 +1788,8 @@ class Topic:
     home_url: str
     symbol: str          # SF Symbol for the header row
     color: str           # its "light,dark" colour pair (see section_header)
-    feeds: tuple         # (url, tag) pairs, or (url, tag, cap) to hold one feed under per_feed_max
+    feeds: tuple         # (url, tag) pairs, or (url, tag, cap) to hold one feed under per_feed_max,
+                         # or (url, tag, cap, include) to also keep only that feed's matching titles
     max_items: int = MAX_TOPIC_HEADLINES
     max_age_days: int = 21
     per_feed_max: int = 3
@@ -1824,6 +1825,15 @@ _RECRUIT = (r"commit|\bsign(?:s|ed|ing|ee)?\b|\boffers?\b|recruit|college choice
             r"|letter of intent|prospect|showcase|shootout|standout|rankings?\b")
 LOCAL_HOOPS = rf"(?i)^(?=.*(?:{_LOCAL}))(?=.*(?:{_RECRUIT}))"
 
+
+# Flavio Copes posts about eight times a day, mostly essays and web-dev tutorials. This keeps
+# the Mac, self-hosting, local-model and coding-agent posts, about one in five. The Google
+# product posts and cheat sheets name the same tools, so they are dropped first.
+FLAVIO_TITLES = (r"(?i)^(?!.*(?:Gemini|Google|Antigravity|cheat sheet))(?=.*\b(?:"
+                 r"Mac mini|Mac Studio|macOS|Tart|SSH|Tailscale|self-hosting|"
+                 r"local (?:AI|coding|models?)|Qwen\w*|open.weights?|KV cache|"
+                 r"Claude Code|Codex|T3 Code|Herdr|coding agents?|AGENTS\.md|MCP|"
+                 r"sandbox\w*|prompt injection)\b)")
 
 TOPICS = (
     Topic(
@@ -1866,6 +1876,7 @@ TOPICS = (
             ("https://magazine.sebastianraschka.com/feed", "Raschka"),
             ("https://karpathy.bearblog.dev/feed/", "Karpathy"),
             ("https://mitchellh.com/feed.xml", "Hashimoto"),
+            ("https://flaviocopes.com/rss.xml", "Copes", 1, FLAVIO_TITLES),
         ),
         max_items=20,
         max_age_days=30,
@@ -2061,10 +2072,11 @@ async def render_topic(topic: Topic, buffer=None):
     )
 
     items = []
-    for (_, tag, *cap), entries in zip(topic.feeds, parsed):
+    for (_, tag, *options), entries in zip(topic.feeds, parsed):
         if isinstance(entries, BaseException):
             continue  # A failing feed is skipped, not fatal
-        limit = cap[0] if cap else topic.per_feed_max
+        limit = options[0] if options else topic.per_feed_max
+        feed_include = options[1] if len(options) > 1 else None
         kept = 0
         # Newest first (sorted, because Google News search feeds come in relevance order)
         for when, title, summary, link in entries:
@@ -2073,6 +2085,8 @@ async def render_topic(topic: Topic, buffer=None):
             if topic.exclude and re.search(topic.exclude, title):
                 continue
             if topic.include and not re.search(topic.include, title):
+                continue
+            if feed_include and not re.search(feed_include, title):
                 continue
             if when < cutoff:
                 break  # newest first, so the rest are older still
